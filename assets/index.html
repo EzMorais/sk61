@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SK61</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <h1>SK61</h1>
+  <p id="status" role="status"></p>
+  <button class="btn" id="use">Usar agora</button>
+  <button class="btn primary" id="write">Gravar no teclado</button>
+</header>
+<nav id="rail" role="tablist" aria-label="Seções"></nav>
+<div id="scope" role="group" aria-label="Perfil"></div>
+<main id="stage">
+  <div class="seg" id="layer" role="group" aria-label="Camada"></div>
+  <div class="world">
+    <div class="board" id="board">
+      <div class="aura"></div>
+      <div class="case"></div>
+      <div id="keys"></div>
+    </div>
+  </div>
+  <div id="tip" aria-hidden="true"></div>
+</main>
+<aside id="panel"></aside>
+<div id="toast" role="alert"></div>
+<dialog id="ask"><p></p><div><button class="btn" value="no">Cancelar</button><button class="btn primary" value="yes"></button></div></dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>
