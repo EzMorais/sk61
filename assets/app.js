@@ -92,7 +92,7 @@ const macro = id => cfg.macros.find(m => m.id === id);
 let saveTimer;
 async function flush() {
   clearTimeout(saveTimer);
-  await go("Save", cfg);
+  await go("Save", state.board, cfg);
 }
 function save() {
   clearTimeout(saveTimer);
@@ -101,14 +101,29 @@ function save() {
 }
 
 // What a profile stores in the keyboard, to tell when it has changed since.
+// Each keyboard keeps its own snapshot, stored-<board>-<slot>. The SK61 also
+// falls back to the old stored<slot> key, so an update does not mark every
+// profile as pending.
+const isFun60 = () => state.board === "fun60pro";
+const boardName = () => state.boards?.find(b => b.id === state.board)?.name || "SK61";
 const stored = s => {
   const p = cfg.profiles.find(x => x.slot === s);
   const used = cfg.macros.filter(m => Object.values({ ...p.keys, ...p.fn, x: "" }).concat(Object.values(p.fn)).includes("macro:" + m.id));
   return JSON.stringify([p.keys, p.fn, p.light, used]);
 };
-const pending = () => (cfg.written || []).includes(slot) ? localStorage["stored" + slot] !== stored(slot) : true;
+const storedKey = s => `stored-${state.board}-${s}`;
+function storedValue(s) {
+  const v = localStorage[storedKey(s)];
+  return v !== undefined ? v : state.board === "sk61" ? localStorage["stored" + s] : undefined;
+}
+function forgetStored(s, board = state.board) {
+  delete localStorage[`stored-${board}-${s}`];
+  if (board === "sk61") delete localStorage["stored" + s];
+}
+const pending = () => (cfg.written || []).includes(slot) ? storedValue(slot) !== stored(slot) : true;
 
 const MODS = [[1, "Ctrl"], [2, "Shift"], [4, "Alt"], [8, "Win"], [16, "Ctrl dir."], [32, "Shift dir."], [64, "Alt dir."], [128, "Win dir."]];
+const bits = n => { let c = 0; while (n) { n &= n - 1; c++; } return c; };
 function describe(action) {
   if (!action) return "Função original";
   if (action.startsWith("macro:")) return macro(action.slice(6))?.name || "Macro";
@@ -135,6 +150,8 @@ const distance = (a, b) => Math.hypot(center(a)[0] - center(b)[0], center(a)[1] 
 const moving = () => !cfg.still;
 
 function build() {
+  $("keys").replaceChildren();
+  keys.clear();
   for (const k of state.keys) {
     const led = el("span", { className: "led" }), face = el("span", { className: "face" }), cap = el("span", { className: "cap" }, face);
     const e = el("button", { className: "key", style: `--x:${k.x};--y:${k.y};--w:${k.w}`, onclick: () => choose(k.id) }, led, cap);
@@ -142,6 +159,11 @@ function build() {
     keys.set(k.id, { key: k, el: e, cap, led, face });
     $("keys").append(e);
   }
+}
+
+// Registered once: build() runs again when the keyboard changes, and its
+// listeners must not pile up.
+function bindKeys() {
   const idOf = ev => { const k = ev.target.closest?.(".key"); return k ? +k.dataset.id : null; };
   $("keys").addEventListener("pointerover", ev => {
     const id = idOf(ev);
@@ -298,6 +320,7 @@ function recordShortcut(btn, done) {
     if (key === "00" && down) { mods |= mod; return; }
     if (key === "00" && !mods) return; // released a key that was held before
     capture = null;
+    if (isFun60() && key !== "00" && bits(mods) + 1 > 3) { toast("O FUN60 aceita atalhos de até 3 teclas"); draw(); return; }
     done("0200" + key + mods.toString(16).padStart(2, "0"));
   };
 }
@@ -363,6 +386,7 @@ function lightPanel() {
   const change = f => v => { f(v); save(); showKeys(); };
   return [head("Iluminação"),
     el("div", {}, el("h3", {}, "Efeito"), seg(EFFECTS, l.effect, v => { l.effect = v; save(); draw(); }, { className: "seg wide" })),
+    isFun60() && l.effect === "breath" && el("p", { className: "hint" }, "No FUN60 a respiração usa uma cor só: a mais usada no perfil"),
     perKey && el("div", {}, el("h3", {}, "Cor"), swatches(color, c => { color = c; draw(); }), el("p", { className: "hint", style: "margin-top:8px" }, "Clique nas teclas ou arraste para pintar.")),
     perKey && el("div", {}, el("h3", {}, "Pintar de uma vez"), el("div", { className: "chips" },
       button("Tudo", () => fill([...keys.keys()])), button("WASD", () => fill([16, 29, 30, 31])), button("Números", () => fill([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])),
@@ -405,7 +429,8 @@ function macroPanel() {
       macroID = crypto.randomUUID();
       cfg.macros.push({ id: macroID, name: "Nova macro", repeat: 1, times: 1, steps: [] });
       save(); draw(true);
-    }))];
+    }, { disabled: isFun60() && cfg.macros.length >= 16 }),
+      isFun60() && cfg.macros.length >= 16 && el("p", { className: "hint", style: "margin-top:6px" }, "O FUN60 guarda até 16 macros"))];
   const remove = async () => {
     if (!await ask(`Apagar a macro "${m.name}"? As teclas que usam ela voltam à função original.`, "Apagar")) return;
     for (const p of cfg.profiles) for (const map of [p.keys, p.fn]) for (const id in map) if (map[id] === "macro:" + m.id) delete map[id];
@@ -481,18 +506,33 @@ function gamesPanel() {
 }
 
 function devicePanel() {
-  if (!info) go("Device").then(x => info = x, e => info = { error: String(e?.message || e) }).then(() => { if (tab === "device") draw(); info = info; });
+  if (!info) go("Device", state.board).then(x => info = x, e => info = { error: String(e?.message || e) }).then(() => { if (tab === "device") draw(); info = info; });
+  const model = state.board === "sk61" ? "SK61 RGB" : "FUN60 Pro";
+  const setLook = () => go("SetLook", cfg.dark, cfg.still).catch(fail); // every keyboard keeps the same theme
   const restore = async () => {
-    if (!await ask(`Voltar o perfil ${slot ? slot : "base"} do teclado ao original?\n\nAs teclas voltam à função de fábrica, as macros saem e a luz fica branca. As configurações deste app não mudam.`, "Voltar ao original")) return;
-    go("Restore", slot).then(() => { delete localStorage["stored" + slot]; showStatus(); toast("Perfil do teclado restaurado."); }, fail);
+    const text = isFun60()
+      ? `Voltar o perfil ${slot} do FUN60 ao original?\n\nVolta o perfil ao que estava no teclado antes da primeira gravação, pela cópia que o app guardou. As configurações deste app não mudam.`
+      : `Voltar o perfil ${slot ? slot : "base"} do teclado ao original?\n\nAs teclas voltam à função de fábrica, as macros saem e a luz fica branca. As configurações deste app não mudam.`;
+    if (!await ask(text, "Voltar ao original")) return;
+    const board = state.board, target = slot;
+    go("Restore", board, target).then(() => {
+      forgetStored(target, board);
+      cfg.written = (cfg.written || []).filter(s => s !== target);
+      draw();
+      toast("Perfil do teclado restaurado.");
+    }, fail);
   };
   return [head("Ajustes"),
     el("div", { className: "stack" },
-      toggle("Animações", "", !cfg.still, on => { cfg.still = !on; look(); save(); animate(); }),
-      toggle("Tema escuro", "", cfg.dark, on => { cfg.dark = on; look(); save(); }),
+      toggle("Animações", "", !cfg.still, on => { cfg.still = !on; look(); save(); setLook(); animate(); }),
+      toggle("Tema escuro", "", cfg.dark, on => { cfg.dark = on; look(); save(); setLook(); }),
       toggle("Iniciar com o Windows", "", state.autostart, on => go("SetAutostart", on).then(() => state.autostart = on, e => { fail(e); draw(); }))),
-    el("div", {}, el("h3", {}, "Teclado"), el("p", { className: "hint" }, !info ? "Lendo…" : info.error ? info.error : `SK61 RGB, firmware ${info.firmware}`)),
-    el("div", {}, el("h3", {}, "Voltar ao original"), el("p", { className: "hint", style: "margin-bottom:8px" }, "Vale para o perfil selecionado. Fn + Esc + Q no teclado apaga todos."), button("Restaurar no teclado", restore, { className: "btn danger" }))];
+    el("div", {}, el("h3", {}, "Teclado"), el("p", { className: "hint" }, !info ? "Lendo…" : info.error ? info.error : `${model}, firmware ${info.firmware}`)),
+    el("div", {}, el("h3", {}, "Voltar ao original"),
+      el("p", { className: "hint", style: "margin-bottom:8px" }, isFun60()
+        ? "Volta o perfil ao que estava no teclado antes da primeira gravação, pela cópia que o app guardou."
+        : "Vale para o perfil selecionado. Fn + Esc + Q no teclado apaga todos."),
+      button("Restaurar no teclado", restore, { className: "btn danger" }))];
 }
 const PANELS = { keys: keyPanel, light: lightPanel, macros: macroPanel, auto: autoPanel, games: gamesPanel, device: devicePanel };
 
@@ -501,6 +541,44 @@ const PANELS = { keys: keyPanel, light: lightPanel, macros: macroPanel, auto: au
 function showStatus() {
   $("status").textContent = !status.connected ? "Teclado desconectado" : status.blocked ? "Valorant aberto: automações desativadas"
     : pending() ? "Alterações ainda não gravadas no teclado" : "";
+}
+function showBoard() {
+  const name = boardName();
+  $("title").textContent = name;
+  document.title = name;
+  $("boards").replaceChildren(...(state.boards || []).map(b => el("button", {
+    "aria-pressed": b.id === state.board,
+    title: b.name + (b.connected ? ": conectado" : ": desconectado"),
+    onclick: () => switchBoard(b.id),
+  }, b.name, el("span", { className: "dot" + (b.connected ? " on" : ""), "aria-hidden": "true" }))));
+}
+// The FUN60 Pro the owner has is all white; the SK61 stays black.
+const boardLook = () => $("board").classList.toggle("white", isFun60());
+let switching = false;
+async function switchBoard(id) {
+  if (switching || id === state.board) return;
+  switching = true;
+  try {
+    try { await flush(); } catch (e) { fail(e); return; } // save the board being left first
+    const before = cfg; // theme and animations belong to the app, not to one keyboard
+    const next = await go("SelectBoard", id);
+    state = next;
+    ({ config: cfg, status } = next);
+    const lookChanged = cfg.dark !== before.dark || cfg.still !== before.still;
+    cfg.dark = before.dark;
+    cfg.still = before.still;
+    slot = status.active;
+    selected = null; fn = false; macroID = null; info = null; programs = null; capture = null; query = "";
+    if (lookChanged) save(); // keep the new keyboard's file in step with the window
+    boardLook();
+    look();
+    build(); // the keys change place between keyboards
+    draw(true);
+  } catch (e) {
+    fail(e);
+  } finally {
+    switching = false;
+  }
 }
 function showScope() {
   const free = [...Array(SLOTS).keys()].find(s => !cfg.profiles.some(p => p.slot === s));
@@ -528,6 +606,7 @@ function draw(fresh = false) {
   $("rail").replaceChildren(...TABS.map(([id, name]) => el("button", { role: "tab", "aria-selected": tab === id, title: name, onclick() {
     capture = null; tab = id; selected = null; info = null; programs = null; fn = false; draw(true);
   } }, icon(id), el("span", {}, name))));
+  showBoard();
   showScope();
   showStatus();
   $("layer").replaceWith(Object.assign(seg([[false, "Normal"], [true, "Com Fn"]], fn, v => { fn = v; draw(true); }), { id: "layer", hidden: tab !== "keys" }));
@@ -551,13 +630,18 @@ async function busy(btn, text, work) {
   btn.textContent = label;
 }
 $("write").onclick = async e => {
-  const btn = e.currentTarget, target = slot;
-  if (!(cfg.written || []).includes(target) && !await ask(`Gravar "${profile().name}" no ${target ? "perfil " + target : "perfil base"} do teclado?\n\nIsso substitui o que está gravado nele hoje. O teclado não permite copiar antes.`, "Gravar")) return;
+  const btn = e.currentTarget, target = slot, name = profile().name;
+  const where = isFun60() ? `no perfil ${target} do FUN60` : target ? `no perfil ${target} do teclado` : "no perfil base do teclado";
+  const text = isFun60()
+    ? `Gravar "${name}" ${where}?\n\nAntes de gravar, o app guarda uma cópia do que está no teclado. Feche a aba do driver da MonsGeek, se estiver aberta.`
+    : `Gravar "${name}" ${where}?\n\nIsso substitui o que está gravado nele hoje. O teclado não permite copiar antes.`;
+  if (!(cfg.written || []).includes(target) && !await ask(text, "Gravar")) return;
   busy(btn, "Gravando…", async () => {
     await flush();
-    const now = stored(target);
-    await go("Write", target);
-    localStorage["stored" + target] = now;
+    const board = state.board, key = storedKey(target), now = stored(target);
+    await go("Write", board, target);
+    localStorage[key] = now;
+    if (board !== state.board) return; // the window moved to the other keyboard
     cfg.written = [...new Set([...(cfg.written || []), target])];
     status.active = target;
     draw();
@@ -566,8 +650,9 @@ $("write").onclick = async e => {
   });
 };
 $("use").onclick = e => busy(e.currentTarget, "Ativando…", async () => {
-  const target = slot;
-  await go("Use", target);
+  const board = state.board, target = slot;
+  await go("Use", board, target);
+  if (board !== state.board) return;
   status.active = target;
   draw();
 });
@@ -576,12 +661,23 @@ state = await go("State");
 ({ config: cfg, status } = state);
 slot = status.active;
 look();
+boardLook();
 build();
+bindKeys();
 draw(true);
 Events.On("status", e => {
   const s = Array.isArray(e.data) ? e.data[0] : e.data, was = status;
   status = s;
+  const known = state.boards?.find(b => b.id === state.board);
+  if (known) known.connected = s.connected;
   showStatus();
+  showBoard();
   showScope();
   if (tab === "auto" && was.blocked !== s.blocked) draw();
+});
+Events.On("boards", e => {
+  const raw = Array.isArray(e.data) ? e.data : [], list = Array.isArray(raw[0]) ? raw[0] : raw;
+  if (!list.length || !list.every(b => b && typeof b.id === "string")) return;
+  state.boards = list;
+  showBoard();
 });

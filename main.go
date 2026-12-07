@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -38,6 +39,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	funPath := filepath.Join(roaming, "SK61", "fun60pro.json")
+	funCfg, err := profile.Load(funPath)
+	if err != nil {
+		log.Fatal(err)
+	}
 	files, err := fs.Sub(assets, "assets")
 	if err != nil {
 		log.Fatal(err)
@@ -49,7 +55,14 @@ func main() {
 		window.Restore()
 		window.Focus()
 	}
-	app := &App{path: path, cfg: cfg}
+	app := &App{
+		boards: map[string]*board{
+			sk61ID:  {drv: &sk61Driver{}, path: path, cfg: cfg},
+			fun60ID: {drv: &fun60Driver{dir: filepath.Dir(path)}, path: funPath, cfg: funCfg},
+		},
+		order: []string{sk61ID, fun60ID},
+		cur:   sk61ID,
+	}
 	app.ui = application.New(application.Options{
 		Name:     "SK61",
 		Icon:     icon,
@@ -87,12 +100,54 @@ func main() {
 		e.Cancel()
 	})
 
-	menu := app.ui.NewMenu()
-	menu.Add("Abrir").OnClick(func(*application.Context) { show() })
-	menu.Add("Sair").OnClick(func(*application.Context) { app.ui.Quit() })
 	tray := app.ui.SystemTray.New()
-	tray.SetIcon(icon).SetMenu(menu).OnClick(show)
-	tray.SetTooltip("SK61")
+	// The tray menu turns on any profile stored in the keyboard, so the window
+	// is only needed to change them.
+	trayMenu := func(items []trayItem) *application.Menu {
+		menu := app.ui.NewMenu()
+		if len(items) == 0 {
+			menu.Add("Nenhum perfil gravado no teclado").SetEnabled(false)
+		}
+		for _, it := range items {
+			it := it
+			if it.Title {
+				menu.Add(it.Name).SetEnabled(false)
+				continue
+			}
+			section, slot := it.Section, it.Slot
+			menu.AddRadio(it.Name, it.Active).OnClick(func(*application.Context) {
+				if err := app.Use(section, slot); err != nil {
+					app.ui.Dialog.Warning().SetTitle("SK61").SetMessage(err.Error()).Show()
+				}
+			})
+		}
+		menu.AddSeparator()
+		menu.Add("Abrir").OnClick(func(*application.Context) { show() })
+		menu.Add("Sair").OnClick(func(*application.Context) { app.ui.Quit() })
+		return menu
+	}
+	var (
+		trayMu    sync.Mutex
+		trayItems []trayItem
+		trayTip   string
+	)
+	app.onChange = func() {
+		items, tip := app.tray()
+		trayMu.Lock()
+		defer trayMu.Unlock()
+		if tip != trayTip {
+			trayTip = tip
+			tray.SetTooltip(tip)
+		}
+		if trayItems == nil || !slices.Equal(items, trayItems) {
+			trayItems = append([]trayItem{}, items...)
+			tray.SetMenu(trayMenu(items))
+		}
+	}
+	items, tip := app.tray()
+	trayItems, trayTip = append([]trayItem{}, items...), tip
+	tray.SetIcon(icon).SetMenu(trayMenu(items)).OnClick(show)
+	tray.SetTooltip(tip)
 
 	app.ui.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) { go app.watch() })
 	if err := app.ui.Run(); err != nil {

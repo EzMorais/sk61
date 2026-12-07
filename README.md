@@ -7,7 +7,7 @@ Programa para Windows que configura o teclado **SK61 RGB**: teclas, luz, macros 
 ![Tela de teclas, com o teclado em 3D e as opções da tecla Q](docs/teclas.png)
 
 > [!WARNING]
-> **Versão de teste.** O programa já leu um SK61 real, e os comandos de gravação são iguais aos do projeto GK6X. A gravação ainda não foi confirmada em um teclado real. Gravar um perfil substitui o que está nele, e o teclado não permite fazer backup antes.
+> **Versão de teste.** O programa já leu um SK61 real, e os comandos de gravação são iguais aos do projeto GK6X. A gravação ainda não foi confirmada em um teclado real. Gravar um perfil substitui o que está nele; no FUN60 o app copia antes, no SK61 o teclado não permite.
 
 ## O que ele faz
 
@@ -16,18 +16,26 @@ Programa para Windows que configura o teclado **SK61 RGB**: teclas, luz, macros 
 - **Macros:** até 63 ações, gravadas no próprio teclado.
 - **Perfis:** até 4, que funcionam com o programa fechado. Com ele aberto, o perfil troca sozinho quando o jogo abre.
 - **Automações:** Snap Tap, counter-strafe, função ao segurar e tecla que trava. Precisam do programa aberto.
+- **Ícone perto do relógio:** mostra o perfil ativo e troca entre os perfis gravados no teclado sem abrir a janela.
 
 ![Tela de iluminação, com o efeito de onda](docs/luz.png)
 
-## Teclado compatível
+## Teclados compatíveis
 
-Só o SK61 RGB com USB `1EA7:0907` e modelo `656801884`. O programa confere o modelo antes de gravar e recusa qualquer outro.
+- **SK61 RGB, com fio:** USB `1EA7:0907`, modelo `656801884`.
+- **MonsGeek FUN60 Pro, com fio:** USB `3151:5029`, `3151:502D`, `3151:502F` ou `3151:5030`, modelos `2304`, `2305`, `2464` e `2600`.
+
+O programa confere o modelo antes de gravar e recusa qualquer outro. O seletor no topo da tela troca de teclado.
+
+Antes da primeira gravação no FUN60, o app guarda uma cópia do que está no teclado; é essa cópia que **Restaurar no teclado** devolve. Feche a aba do driver web da MonsGeek (app.monsgeek.com), se estiver aberta, antes de gravar.
+
+**Ainda não confirmado no FUN60:** se a luz fica guardada por perfil. O app manda o perfil antes da luz; se o teclado guardar de outro jeito, as cores podem não seguir o perfil.
 
 ## Como usar
 
 1. Baixe `SK61.exe` em [Releases](../../releases). Não precisa instalar. Ele usa o WebView2, que já vem no Windows 11.
 2. Feche a janela do driver oficial, se estiver aberta. Ela impede o acesso ao teclado.
-3. Escolha um perfil, faça as mudanças e clique em **Gravar no teclado**.
+3. Escolha o teclado no topo (SK61 ou FUN60 Pro), um perfil, faça as mudanças e clique em **Gravar no teclado**.
 
 O programa não tem assinatura digital, então o Windows pode mostrar um aviso na primeira vez. Se preferir, gere o seu a partir do código.
 
@@ -61,13 +69,14 @@ Os testes não gravam nada no teclado.
 |---|---|
 | `assets` | Tela: HTML, CSS e JavaScript, sem etapa de compilação |
 | `internal/kb` | Comunicação com o teclado |
+| `internal/fun60` | Comunicação com o FUN60 Pro |
 | `internal/profile` | Perfis, luz e macros |
 | `internal/auto` | Automações |
 
 O ícone e os dados do `.exe` ficam em `rsrc_windows_amd64.syso`. Para mudar a versão, gere de novo:
 
 ```powershell
-go run github.com/tc-hib/go-winres@v0.3.3 simply --arch amd64 --icon assets/icon.png --manifest gui --product-name SK61 --file-description SK61 --product-version 0.1.0 --file-version 0.1.0
+go run github.com/tc-hib/go-winres@v0.3.3 simply --arch amd64 --icon assets/icon.png --manifest gui --product-name SK61 --file-description SK61 --product-version 0.2.0 --file-version 0.2.0
 ```
 
 ## Licença

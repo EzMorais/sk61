@@ -26,8 +26,12 @@ const macroPrefix = "macro:"
 type Config struct {
 	Profiles []Profile `json:"profiles"`
 	Macros   []Macro   `json:"macros"`
-	Dark     bool      `json:"dark"`
-	Still    bool      `json:"still"` // no animations
+	// MacroSlots is the FUN60 keyboard space of each macro, by ID. Macros are
+	// global there, so a space must not move when another macro is deleted.
+	// The SK61 does not use it.
+	MacroSlots map[string]int `json:"macroSlots,omitempty"`
+	Dark       bool           `json:"dark"`
+	Still      bool           `json:"still"` // no animations
 	// Written lists the slots this app has stored in the keyboard. It only
 	// switches to those by itself.
 	Written []int `json:"written"`
