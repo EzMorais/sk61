@@ -295,6 +295,18 @@ const EXTRA = { Backquote: "35", Insert: "49", Delete: "4c", Home: "4a", End: "4
 for (let i = 0; i < 12; i++) EXTRA["F" + (i + 1)] = (0x3a + i).toString(16);
 const hexOf = code => state.keys.find(k => k.code === code)?.hex || (EXTRA[code] ? "0200" + EXTRA[code] + "00" : null);
 
+// Mouse buttons arrive as pointer events, never as key events, so a recording
+// has to ask for them separately. Left, right, middle, back and forward.
+const MOUSE = { 0: "01010001", 2: "01010002", 1: "01010004", 3: "01010008", 4: "01010010" };
+const mouseHex = e => (e.pointerType === "mouse" && MOUSE[e.button]) || null;
+
+for (const type of ["pointerdown", "pointerup"]) addEventListener(type, e => {
+  if (!capture || !mouseHex(e)) return;
+  if (e.target.closest?.("button, input, select")) return; // the panel is not part of the recording
+  e.preventDefault();
+  capture(e, type === "pointerdown");
+}, true);
+
 for (const type of ["keydown", "keyup"]) addEventListener(type, e => {
   const id = state?.keys.find(k => k.code === e.code)?.id, down = type === "keydown";
   if (id !== undefined && !e.repeat) down ? press(id) : release(id);
@@ -410,7 +422,7 @@ function recordMacro() {
   const steps = macro(macroID).steps = [];
   let last = 0;
   capture = (e, down) => {
-    const hex = hexOf(e.code), now = performance.now();
+    const hex = mouseHex(e) || hexOf(e.code), now = performance.now();
     if (!hex || !down && !steps.some(s => s.hex === hex)) return;
     if (steps.length) steps.at(-1).delay = Math.min(Math.round(now - last), 60000);
     last = now;
@@ -447,7 +459,7 @@ function macroPanel() {
     el("div", { className: "steps" }, m.steps.map((s, i) => el("div", { className: "row" }, el("span", {}, (s.down ? "Aperta " : "Solta ") + describe(s.hex)),
       el("input", { type: "number", min: 0, max: 60000, value: s.delay, "aria-label": "Espera em ms", title: "Espera em ms", onchange: e => { s.delay = e.target.value = Math.min(Math.max(Math.round(+e.target.value) || 0, 0), 60000); save(); } }), "ms",
       button("×", () => editSteps(x => x.splice(i, 1)), { title: "Remover", "aria-label": "Remover ação" })))),
-    !m.steps.length && !capture && el("p", { className: "hint" }, "Grave pelo teclado ou clique nas teclas da tela, na ordem."),
+    !m.steps.length && !capture && el("p", { className: "hint" }, "Grave pelo teclado, clique nas teclas da tela ou clique com o mouse, na ordem."),
     el("p", { className: "hint" }, "Para usar, escolha a macro na função de uma tecla."),
     el("div", {}, button("Apagar macro", remove, { className: "btn danger" }))];
 }
