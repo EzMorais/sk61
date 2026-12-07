@@ -1,6 +1,7 @@
 package fun60
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"strings"
@@ -22,7 +23,8 @@ var (
 
 const (
 	featureBytes = reportSize + 1 // report ID 0 plus 64 bytes
-	getTries     = 5
+	getTries     = 5              // echo retries, as the official driver
+	rawTries     = 12             // raw replies carry no echo and the buffer can lag
 	getInterval  = 10 * time.Millisecond
 )
 
@@ -189,9 +191,13 @@ func (d *device) get(cmd byte, args ...byte) ([]byte, error) {
 	// GET_KEYMATRIX, GET_FN and GET_USERPIC answer raw, with 64 bytes and no
 	// command echo.
 	raw := cmd == opGetMatrix || cmd == opGetFn || cmd == opGetUserpic
+	tries := getTries
+	if raw {
+		tries = rawTries
+	}
 	finish7(req)
 	var last error
-	for try := 0; try < getTries; try++ {
+	for try := 0; try < tries; try++ {
 		if err := d.set(req); err != nil {
 			return nil, err
 		}
@@ -205,10 +211,23 @@ func (d *device) get(cmd byte, args ...byte) ([]byte, error) {
 			return nil, errors.New("o teclado não respondeu")
 		}
 		reply := append([]byte(nil), buf[1:]...)
-		if raw || reply[0] == cmd {
+		switch {
+		case !bytes.Equal(reply, req) && (raw || reply[0] == cmd):
 			return reply, nil
+		case !bytes.Equal(reply, req):
+			last = fmt.Errorf("eco inesperado 0x%02X", reply[0])
+		case try == tries-1:
+			// Still identical to the request after every try: either the
+			// keyboard never processed it, or the reply genuinely is the
+			// request (GET_PROFILE of slot 0 answers with the request bytes).
+			// Take it as the reply.
+			return reply, nil
+		default:
+			// The keyboard had not processed the command yet: the feature
+			// buffer still holds the request. The raw replies carry no echo,
+			// so this check is what catches the stale read.
+			last = errors.New("o teclado ainda não procesou o comando")
 		}
-		last = fmt.Errorf("eco inesperado 0x%02X", reply[0])
 	}
 	return nil, fmt.Errorf("o teclado não respondeu ao comando 0x%02X (%v)", cmd, last)
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"sk61/internal/profile"
@@ -19,6 +20,54 @@ func (r readOnlyPort) set(cmd []byte) error {
 		return r.port.set(cmd)
 	}
 	return fmt.Errorf("o teste não pode enviar o comando 0x%02X", cmd[0])
+}
+
+// TestWriteKeyboard stores the owner's profile 0 in the connected keyboard,
+// as the app does, and reads the result back. It writes, so it needs its own
+// gate: set FUN60WRITE=1 to run it.
+func TestWriteKeyboard(t *testing.T) {
+	if os.Getenv("FUN60WRITE") == "" {
+		t.Skip("set FUN60WRITE=1 to write the connected keyboard")
+	}
+	d, err := open()
+	if errors.Is(err, ErrBusy) || errors.Is(err, ErrAbsent) {
+		t.Skip(err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	roaming, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(roaming, "SK61")
+	c, err := profile.Load(filepath.Join(dir, "fun60pro.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := write(d, &c, 0, dir); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := d.get(opGetProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep[1] != 0 {
+		t.Errorf("perfil ativo %d, want 0", rep[1])
+	}
+	light, err := readLight(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := c.Profile(0)
+	want, _, err := buildLight(p.Light, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if light != want {
+		t.Errorf("luz lida %+v, want %+v", light, want)
+	}
 }
 
 // TestReadKeyboard reads the real keyboard and checks that the factory tables

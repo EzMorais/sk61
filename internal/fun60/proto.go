@@ -1,6 +1,7 @@
 package fun60
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -9,7 +10,8 @@ import (
 
 // port is the transport the protocol runs on. set sends one 64-byte command
 // (starting with its code, no report ID). get sends a command and returns the
-// payload of the reply with the echoed command byte already removed.
+// reply: commands that echo carry the echoed code first, the raw ones (matrix,
+// Fn, colors) come as plain data.
 type port interface {
 	set(r []byte) error
 	get(cmd byte, args ...byte) ([]byte, error)
@@ -175,17 +177,37 @@ func readInfo(p port) (Info, error) {
 // readPages reads a 4-byte-per-position table in matrixPages pages.
 func readPages(p port, cmd byte, args func(page byte) []byte) ([]byte, error) {
 	data := make([]byte, 0, matrixBytes)
+	var prev []byte
 	for page := 0; page < matrixPages && len(data) < matrixBytes; page++ {
-		chunk, err := p.get(cmd, args(byte(page))...)
+		chunk, err := readFresh(p, cmd, args(byte(page)), prev, len(data) > 0)
 		if err != nil {
 			return nil, err
 		}
 		data = append(data, chunk...)
+		prev = chunk
 	}
 	if len(data) < matrixBytes {
 		return nil, errors.New("leitura incompleta do teclado")
 	}
 	return data[:matrixBytes], nil
+}
+
+// readFresh reads one page, retrying while the reply repeats the previous one:
+// the feature buffer may still hold the previous page's reply when the
+// keyboard has not started the new command. Pages that legitimately repeat are
+// accepted after a couple of tries.
+func readFresh(p port, cmd byte, args []byte, prev []byte, hasPrev bool) ([]byte, error) {
+	chunk, err := p.get(cmd, args...)
+	if err != nil {
+		return nil, err
+	}
+	for tries := 0; hasPrev && bytes.Equal(chunk, prev) && tries < 2; tries++ {
+		chunk, err = p.get(cmd, args...)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return chunk, nil
 }
 
 func split4(data []byte) [][4]byte {
@@ -229,8 +251,9 @@ func readLight(p port) (ledParams, error) {
 
 func readColors(p port, space byte) ([][3]byte, error) {
 	data := make([]byte, 0, colorsBytes)
+	var prev []byte
 	for block := 0; block < colorBlocks && len(data) < colorsBytes; block++ {
-		chunk, err := p.get(opGetUserpic, space, 0xFF, byte(block))
+		chunk, err := readFresh(p, opGetUserpic, []byte{space, 0xFF, byte(block)}, prev, len(data) > 0)
 		if err != nil {
 			return nil, err
 		}
@@ -238,6 +261,7 @@ func readColors(p port, space byte) ([][3]byte, error) {
 			return nil, errors.New("resposta curta do teclado")
 		}
 		data = append(data, chunk...)
+		prev = chunk
 	}
 	if len(data) < colorsBytes {
 		return nil, errors.New("leitura incompleta das cores")
