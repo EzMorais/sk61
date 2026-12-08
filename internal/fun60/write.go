@@ -210,6 +210,61 @@ func rgb(s string) ([3]byte, error) {
 	return [3]byte{byte(v >> 16), byte(v >> 8), byte(v)}, nil
 }
 
+// nativeEffects maps the native FUN60 effect names to their mode numbers, the
+// same list as the official driver.
+var nativeEffects = map[string]byte{
+	"off": 0, "desligada": 0,
+	"constante": 1, "constant": 1,
+	"respiracao": 2, "breath": 2, "breathing": 2,
+	"neon":   3,
+	"onda":   4,
+	"ripple": 5, "ondulacao": 5,
+	"gotas": 6, "raindrop": 6, "raindrops": 6,
+	"cobra": 7, "snake": 7,
+	"ao toque": 8, "reactive": 8,
+	"convergir": 9, "converge": 9,
+	"senoide": 10, "sine": 10, "sine wave": 10,
+	"caleidoscopio": 11, "kaleidoscope": 11,
+	"linhas": 12, "lines": 12, "line wave": 12,
+	"imagem": 13, "image": 13, "user picture": 13,
+	"laser":    14,
+	"circulos": 15, "circles": 15, "circle wave": 15,
+	"arco-iris": 16, "rainbow": 16,
+	"chuva": 17, "rain": 17, "rain down": 17,
+	"meteoro": 18, "meteor": 18,
+	"ao toque apagando": 19, "reactive off": 19,
+	"musica 3": 20, "music 3": 20, "music patterns": 20,
+	"tela": 21, "screen": 21, "screen sync": 21,
+	"musica 2": 22, "music 2": 22, "music bars": 22,
+	"trem": 23, "train": 23,
+	"fogos": 24, "fireworks": 24,
+}
+
+var accentFolder = strings.NewReplacer(
+	"á", "a", "à", "a", "â", "a", "ã", "a", "ä", "a",
+	"é", "e", "è", "e", "ê", "e", "ë", "e",
+	"í", "i", "ì", "i", "î", "i", "ï", "i",
+	"ó", "o", "ò", "o", "ô", "o", "õ", "o", "ö", "o",
+	"ú", "u", "ù", "u", "û", "u", "ü", "u",
+	"ç", "c",
+)
+
+// nativeEffect finds a native effect by its name or by its mode number.
+func nativeEffect(effect string) (byte, bool) {
+	name := accentFolder.Replace(strings.ToLower(strings.TrimSpace(effect)))
+	if name == "" {
+		return 0, false
+	}
+	if v, err := strconv.Atoi(name); err == nil {
+		if v >= 0 && v <= 24 {
+			return byte(v), true
+		}
+		return 0, false
+	}
+	mode, ok := nativeEffects[name]
+	return mode, ok
+}
+
 // buildLight turns the profile light into SET_LEDPARAM parameters and the
 // per-key colors sent with SET_USERPIC.
 func buildLight(l profile.Light, slot int) (ledParams, [][3]byte, error) {
@@ -229,17 +284,38 @@ func buildLight(l profile.Light, slot int) (ledParams, [][3]byte, error) {
 		Speed:      byte(4 - (min(max(l.Speed, 1), 5) - 1)),
 		Brightness: byte(max(1, (min(max(l.Brightness, 0), 100)*4+50)/100)),
 	}
-	switch l.Effect {
-	case "off":
+	mode, native := nativeEffect(l.Effect)
+	switch {
+	case l.Effect == "off" || (native && mode == 0):
 		lp.Mode = 0
-	case "breath":
+	case l.Effect == "breath":
 		lp.Mode, lp.Option = 2, 7
 		c := frequentColor(l.Colors)
 		lp.R, lp.G, lp.B = c[0], c[1], c[2]
-	case "cycle":
+	case l.Effect == "cycle":
 		lp.Mode, lp.Option = 3, 8
-	case "wave":
+	case l.Effect == "wave":
 		lp.Mode, lp.Option = 4, 8
+	case native && mode == 13:
+		lp.Mode, lp.Option = 13, byte(slot<<4)
+		lp.R, lp.G, lp.B = 0, 200, 200
+	case native:
+		lp.Mode = mode
+		lp.Option = byte(min(max(l.Direction, 0), 3) << 4)
+		if l.Dazzle {
+			lp.Option |= 8
+		} else {
+			lp.Option |= 7
+		}
+		c := frequentColor(l.Colors)
+		if l.Color != "" {
+			got, err := rgb(l.Color)
+			if err != nil {
+				return ledParams{}, nil, fmt.Errorf("cor inválida: %q", l.Color)
+			}
+			c = got
+		}
+		lp.R, lp.G, lp.B = c[0], c[1], c[2]
 	default:
 		lp.Mode, lp.Option = 13, byte(slot<<4)
 		lp.R, lp.G, lp.B = 0, 200, 200
@@ -412,14 +488,28 @@ func loadBackup(path string) (backup, error) {
 }
 
 // write stores a profile in the keyboard. It only opens the transport through
-// p, so it can be tested with an in-memory keyboard.
-func write(p port, c *profile.Config, slot int, backupDir string) error {
+// p, so it can be tested with an in-memory keyboard. The profile's magnetic
+// settings (including the native Snap Tap pairs) are stored when it has them.
+// The variadic magnet is for callers that build a plan directly; the profile
+// field wins when both are present.
+func write(p port, c *profile.Config, slot int, backupDir string, mags ...Magnet) error {
 	if slot < 0 || slot >= profile.Slots {
 		return fmt.Errorf("espaço %d inválido: use de 0 a %d", slot, profile.Slots-1)
 	}
 	pr := c.Profile(slot)
 	if pr == nil {
 		return fmt.Errorf("perfil %d não encontrado", slot)
+	}
+	var magnet *Magnet
+	if pr.Magnet != nil {
+		magnet = pr.Magnet
+	} else if len(mags) > 0 {
+		magnet = &mags[0]
+	}
+	if magnet != nil {
+		if err := checkSnapTap(pr, *magnet); err != nil {
+			return err
+		}
 	}
 	info, err := readInfo(p)
 	if err != nil {
@@ -515,6 +605,13 @@ func write(p port, c *profile.Config, slot int, backupDir string) error {
 		return err
 	}
 	pause()
+
+	// The magnet goes last, in the same session, with its own read-back.
+	if magnet != nil {
+		if err := writeMagnet(p, slot, *magnet); err != nil {
+			return err
+		}
+	}
 
 	gotMatrix, err := readMatrix(p, byte(slot))
 	if err != nil {

@@ -46,13 +46,40 @@ type Profile struct {
 	Fn    map[int]string `json:"fn"`
 	Light Light          `json:"light"`
 	Auto  Auto           `json:"auto"`
+	// Magnet holds the Hall-effect settings of a FUN60 profile. With nil the
+	// app leaves the keyboard's magnetic settings alone. The SK61 ignores it.
+	Magnet *Magnet `json:"magnet,omitempty"`
+}
+
+// KeyMagnet holds the Hall-effect settings of one key, in millimetres.
+type KeyMagnet struct {
+	Press      float64
+	Release    float64
+	RTPress    float64
+	RTRelease  float64
+	BottomDead float64
+	TopDead    float64
+	RT         bool
+	Mode       byte
+	Partner    int // app key ID of the Snap Tap partner, or -1
+}
+
+// Magnet is the magnetic state of the keys, indexed by app key ID.
+type Magnet struct {
+	Keys map[int]KeyMagnet
 }
 
 type Light struct {
-	Effect     string         `json:"effect"` // static, breath, cycle, wave or off
+	Effect     string         `json:"effect"` // static, breath, cycle, wave, off or a native effect name
 	Colors     map[int]string `json:"colors"`
 	Brightness int            `json:"brightness"`
 	Speed      int            `json:"speed"` // 1 to 5
+	// Color is the single colour of the native FUN60 effects.
+	Color string `json:"color,omitempty"`
+	// Dazzle turns on the rainbow colour cycle of the native effects.
+	Dazzle bool `json:"dazzle,omitempty"`
+	// Direction is the native effect direction, 0 to 3.
+	Direction int `json:"direction,omitempty"`
 }
 
 type Auto struct {
@@ -212,6 +239,13 @@ func (c *Config) Check() error {
 		}
 		if err := errors.Join(c.checkKeys(p, p.Keys), c.checkKeys(p, p.Fn)); err != nil {
 			return err
+		}
+		if p.Protected() && p.Magnet != nil {
+			for _, k := range p.Magnet.Keys {
+				if k.Mode == 7 {
+					return errors.New("Snap Tap no teclado não é permitido em perfis do Valorant")
+				}
+			}
 		}
 		for id, v := range p.Light.Colors {
 			if _, err := rgb(v); err != nil || kb.KeyByID(id) == nil {

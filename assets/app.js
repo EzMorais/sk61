@@ -1,4 +1,9 @@
 import { Call, Events } from "/wails/runtime.js";
+import {
+  LIMITS, effects, fmtMM, clampMM, depthRatio, calibStart, calibNext, calibFinish, calibCancel,
+  emptyMagnet, magnetKey, setMagnetValue, snapPairs, setSnapPairs, preview,
+  usesColor, usesDazzle, usesDirection,
+} from "./logic.js";
 
 const go = (method, ...args) => Call.ByName("main.App." + method, ...args);
 const $ = id => document.getElementById(id);
@@ -7,22 +12,28 @@ const root = document.documentElement;
 const FN = 62, DISABLED = "02000000", SLOTS = 4;
 const COLORS = [["Branco", "#ffffff"], ["Vermelho", "#ff3347"], ["Laranja", "#ff8a1f"], ["Amarelo", "#ffd21f"],
   ["Verde", "#25e07a"], ["Ciano", "#1fd8ff"], ["Azul", "#2f7bff"], ["Roxo", "#9a4dff"], ["Rosa", "#ff4db8"]];
-const EFFECTS = [["static", "Fixa"], ["breath", "Respiração"], ["cycle", "Ciclo"], ["wave", "Onda"], ["off", "Apagada"]];
-const ICONS = {
-  keys: "M10 8h.01M12 12h.01M14 8h.01M16 12h.01M18 8h.01M6 8h.01M7 16h10M8 12h.01M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z",
+const ICONS = {  keys: "M10 8h.01M12 12h.01M14 8h.01M16 12h.01M18 8h.01M6 8h.01M7 16h10M8 12h.01M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z",
   light: "M12 2C6.5 2 2 6.500 2 12s4.500 10 10 10c.9 0 1.600-.7 1.600-1.700 0-.4-.2-.8-.4-1.100-.3-.3-.4-.7-.4-1.100a1.600 1.600 0 0 1 1.600-1.700h2c3 0 5.600-2.500 5.600-5.500C22 6 17.500 2 12 2zM13.500 6.500h.01M17.500 10.500h.01M8.500 7.500h.01M6.500 12.500h.01",
   macros: "M6 3l14 9-14 9z",
   auto: "M12 14l4-4M3.300 19a10 10 0 1 1 17.400 0",
   games: "M6 11h4M8 9v4M15 12h.01M18 10h.01M17.300 5H6.700a4 4 0 0 0-4 3.600L2 16a3 3 0 0 0 5.200 2L9 16h6l1.800 2a3 3 0 0 0 5.200-2l-.7-7.400a4 4 0 0 0-4-3.600z",
   device: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
+  magnet: "M6 4v7a6 6 0 0 0 12 0V4M6 11h4M14 11h4",
 };
 const TABS = [["keys", "Teclas"], ["light", "Iluminação"], ["macros", "Macros"], ["auto", "Automações"], ["games", "Jogos"], ["device", "Ajustes"]];
+const TABS_FUN60 = [["keys", "Teclas"], ["magnet", "Magnético"], ["light", "Iluminação"], ["macros", "Macros"], ["auto", "Automações"], ["games", "Jogos"], ["device", "Ajustes"]];
 
 let state, cfg, status;
 let slot = 0, tab = "keys", selected = null, fn = false, color = COLORS[1][1], macroID = null, query = "";
 let capture = null; // gets every key event while a shortcut or macro is being recorded
 let info = null;
-const keys = new Map(); // key ID -> { key, el, cap, led, face }
+let magnetPerKey = false; // the Magnético tab shows one key instead of all
+let options = null, optionsLoading = false, optionsBoard = null; // FUN60 performance settings
+let monitoring = false; // the live key test is on
+let calibState = null, calibTimer; // calibration wizard
+const magnetFetched = new Set(); // board:slot already read when the tab opened
+const keys = new Map(); // key ID -> { key, el, cap, led, face, badge }
+const tabs = () => isFun60() ? TABS_FUN60 : TABS;
 
 /* Small helpers */
 
@@ -154,9 +165,10 @@ function build() {
   keys.clear();
   for (const k of state.keys) {
     const led = el("span", { className: "led" }), face = el("span", { className: "face" }), cap = el("span", { className: "cap" }, face);
-    const e = el("button", { className: "key", style: `--x:${k.x};--y:${k.y};--w:${k.w}`, onclick: () => choose(k.id) }, led, cap);
+    const badge = el("span", { className: "badge", "aria-hidden": "true" });
+    const e = el("button", { className: "key", style: `--x:${k.x};--y:${k.y};--w:${k.w}`, onclick: () => choose(k.id) }, led, cap, badge);
     e.dataset.id = k.id;
-    keys.set(k.id, { key: k, el: e, cap, led, face });
+    keys.set(k.id, { key: k, el: e, cap, led, face, badge });
     $("keys").append(e);
   }
 }
@@ -184,6 +196,14 @@ function bindKeys() {
   addEventListener("pointercancel", () => release());
 }
 
+function placeTip(id, ...nodes) {
+  const tip = $("tip"), r = keys.get(id).el.getBoundingClientRect(), stage = $("stage").getBoundingClientRect();
+  tip.replaceChildren(...nodes);
+  tip.classList.add("show");
+  const x = Math.min(Math.max(r.left + r.width / 2 - tip.offsetWidth / 2 - stage.left, 6), stage.width - tip.offsetWidth - 6);
+  tip.style.transform = `translate(${x}px, ${Math.max(r.top - stage.top - tip.offsetHeight - r.height * .45, 4)}px)`;
+}
+
 // The key under the pointer rises, and its neighbors follow it a little.
 function hover(id) {
   const at = id === null ? null : keys.get(id).key;
@@ -192,13 +212,10 @@ function hover(id) {
     k.el.style.setProperty("--lift", !at ? 0 : k.key.id === id ? 1 : (near * near * .55).toFixed(3));
   }
   const tip = $("tip");
-  tip.classList.toggle("show", !!at);
-  if (!at) return;
+  if (!at) { tip.classList.remove("show"); return; }
   const act = id === FN ? null : actions()[id];
-  tip.replaceChildren(el("b", {}, at.name), act ? el("span", {}, (fn ? "Fn: " : "") + describe(act)) : "");
-  const stage = $("stage").getBoundingClientRect(), r = keys.get(id).el.getBoundingClientRect(), w = tip.offsetWidth;
-  const x = Math.min(Math.max(r.left + r.width / 2 - w / 2 - stage.left, 6), stage.width - w - 6);
-  tip.style.transform = `translate(${x}px, ${Math.max(r.top - stage.top - tip.offsetHeight - r.height * .45, 4)}px)`;
+  const hint = (fn ? "Fn: " : "") + (act ? describe(act) : "");
+  placeTip(id, el("b", {}, at.name), ...(hint ? [el("span", {}, hint)] : []));
 }
 
 function press(id) {
@@ -226,9 +243,14 @@ const dim = (c, percent) => "#" + [1, 3, 5].map(i => Math.round(parseInt(c.slice
 
 function showKeys() {
   const p = profile(), l = p.light, auto = p.auto;
+  const magnet = isFun60() && tab === "magnet" ? p.magnet : null;
+  const native = isFun60() && !["static", "off", "breath", "cycle", "wave"].includes(l.effect);
   const total = [0, 0, 0];
-  for (const { key: k, el: e, face } of keys.values()) {
-    const c = l.effect === "off" ? "#000000" : dim(l.colors[k.id] || "#000000", l.brightness);
+  for (const { key: k, el: e, face, badge } of keys.values()) {
+    let base = l.colors[k.id] || "#000000";
+    if (native) base = usesColor("fun60pro", l.effect) && l.color ? l.color : "#ffffff";
+    if (!/^#[0-9a-f]{6}$/i.test(base)) base = "#ffffff";
+    const c = l.effect === "off" ? "#000000" : dim(base, l.brightness);
     e.style.setProperty("--c", c);
     [1, 3, 5].forEach((at, i) => total[i] += parseInt(c.slice(at, at + 2), 16));
     const normal = p.keys[k.id], second = p.fn[k.id], act = fn ? second : normal;
@@ -238,11 +260,15 @@ function showKeys() {
     face.classList.toggle("small", top.length > 2);
     e.classList.toggle("changed", !!act || !fn && (!!auto.hold[k.id] || auto.lock.includes(k.id)));
     e.classList.toggle("dead", act === DISABLED);
-    e.setAttribute("aria-pressed", tab === "keys" && selected === k.id);
-    e.setAttribute("aria-label", k.name + (act ? ": " + describe(act) : ""));
+    const mk = magnet && k.id !== FN ? magnetKey(magnet, k.id) : null;
+    badge.hidden = !mk;
+    badge.textContent = mk ? fmtMM(mk.Press) : "";
+    e.classList.toggle("rt", !!mk && mk.RT);
+    e.setAttribute("aria-pressed", (tab === "keys" || tab === "magnet") && selected === k.id);
+    e.setAttribute("aria-label", k.name + (act ? ": " + describe(act) : "") + (mk ? `, acionamento ${fmtMM(mk.Press)} mm` : ""));
   }
   const n = keys.size;
-  document.querySelector(".aura").style.setProperty("--c", ["cycle", "wave"].includes(l.effect) ? "#5a5cff" : `rgb(${total.map(v => Math.round(v / n)).join(" ")})`);
+  document.querySelector(".aura").style.setProperty("--c", ["cycle", "wave"].includes(l.effect) || preview(l.effect) === "generic" ? "#5a5cff" : `rgb(${total.map(v => Math.round(v / n)).join(" ")})`);
   animate();
 }
 
@@ -254,8 +280,9 @@ const hue = deg => "#" + [0, 240, 120].map(turn => {
 }).join("");
 let frame;
 function animate() {
-  const { effect, speed, brightness } = profile().light, box = $("keys");
-  const live = ["breath", "cycle", "wave"].includes(effect), period = (effect === "breath" ? 12000 : 18000) / speed;
+  const light = profile().light, { effect, speed, brightness } = light, box = $("keys");
+  const kind = preview(effect), live = kind !== "none", period = (kind === "breath" ? 12000 : 18000) / speed;
+  const single = usesColor("fun60pro", effect) && /^#[0-9a-f]{6}$/i.test(light.color || "") ? light.color : null;
   frame = clearInterval(frame);
   box.classList.toggle("live", live);
   box.style.removeProperty("--glow");
@@ -263,8 +290,13 @@ function animate() {
   const step = () => {
     if (document.hidden || frame && !document.hasFocus()) return;
     const t = cfg.still ? 0 : performance.now() / period % 1;
-    if (effect === "breath") return box.style.setProperty("--glow", (.54 + .46 * Math.cos(t * 2 * Math.PI)).toFixed(2));
-    for (const { key: k, el: e } of keys.values()) e.style.setProperty("--c", dim(hue((t + (effect === "wave" ? center(k)[0] / 867 : 0)) % 1 * 360), brightness));
+    if (kind === "breath") return box.style.setProperty("--glow", (.54 + .46 * Math.cos(t * 2 * Math.PI)).toFixed(2));
+    for (const { key: k, el: e } of keys.values()) {
+      const at = kind === "wave" || kind === "generic" ? center(k)[0] / 867 : 0;
+      const c = single ? dim(single, 40 + 60 * Math.abs(Math.sin((t + at) * 2 * Math.PI)))
+        : dim(hue((t + at) % 1 * 360), brightness);
+      e.style.setProperty("--c", c);
+    }
   };
   step();
   if (!cfg.still) frame = setInterval(step, 70);
@@ -272,6 +304,12 @@ function animate() {
 
 function choose(id) {
   if (tab === "light") return;
+  if (tab === "magnet") {
+    magnetPerKey = true;
+    selected = id;
+    draw();
+    return;
+  }
   if (tab === "macros" && macro(macroID) && state.keys.find(k => k.id === id).hex) {
     const hex = state.keys.find(k => k.id === id).hex;
     return editSteps(s => s.push({ hex, down: true, delay: 20 }, { hex, down: false, delay: 20 }));
@@ -393,18 +431,242 @@ function keyPanel() {
 }
 
 function lightPanel() {
-  const l = profile().light, perKey = ["static", "breath"].includes(l.effect);
+  const l = profile().light, board = isFun60() ? "fun60pro" : "sk61";
+  const perKey = board === "sk61" ? ["static", "breath"].includes(l.effect) : l.effect === "static";
   const fill = ids => { for (const id of ids) l.colors[id] = color; save(); draw(); };
   const change = f => v => { f(v); save(); showKeys(); };
-  return [head("Iluminação"),
-    el("div", {}, el("h3", {}, "Efeito"), seg(EFFECTS, l.effect, v => { l.effect = v; save(); draw(); }, { className: "seg wide" })),
-    isFun60() && l.effect === "breath" && el("p", { className: "hint" }, "No FUN60 a respiração usa uma cor só: a mais usada no perfil"),
-    perKey && el("div", {}, el("h3", {}, "Cor"), swatches(color, c => { color = c; draw(); }), el("p", { className: "hint", style: "margin-top:8px" }, "Clique nas teclas ou arraste para pintar.")),
+  const paint = [perKey && el("div", {}, el("h3", {}, "Cor"), swatches(color, c => { color = c; draw(); }), el("p", { className: "hint", style: "margin-top:8px" }, "Clique nas teclas ou arraste para pintar.")),
     perKey && el("div", {}, el("h3", {}, "Pintar de uma vez"), el("div", { className: "chips" },
       button("Tudo", () => fill([...keys.keys()])), button("WASD", () => fill([16, 29, 30, 31])), button("Números", () => fill([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])),
-      button("Modificadores", () => fill([14, 28, 41, 52, 53, 54, 55, 59, 60, 61, 62])))),
+      button("Modificadores", () => fill([14, 28, 41, 52, 53, 54, 55, 59, 60, 61, 62]))))];
+  if (board === "sk61") return [head("Iluminação"),
+    el("div", {}, el("h3", {}, "Efeito"), seg(effects(board), l.effect, v => { l.effect = v; save(); draw(); }, { className: "seg wide" })),
+    ...paint,
     l.effect !== "off" && range("Brilho", "", 10, 100, 10, l.brightness, change(v => l.brightness = v)),
     !["static", "off"].includes(l.effect) && range("Velocidade", "", 1, 5, 1, l.speed, change(v => l.speed = v))];
+  const list = effects(board), kind = preview(l.effect);
+  return [head("Iluminação", "Efeitos nativos do FUN60"),
+    el("div", {}, el("h3", {}, "Efeito"), el("div", { className: "effects", role: "group", "aria-label": "Efeito" },
+      list.map(([v, text]) => el("button", { "aria-pressed": l.effect === v, onclick: () => { l.effect = v; save(); draw(); } }, text)))),
+    l.effect === "breath" && el("p", { className: "hint" }, "No FUN60 a respiração usa uma cor só: a mais usada no perfil"),
+    kind === "generic" && el("p", { className: "hint" }, "Prévia aproximada: no teclado este efeito tem o movimento próprio dele."),
+    ...paint,
+    usesColor(board, l.effect) && el("div", {}, el("h3", {}, "Cor"), swatches(l.color || "#ffffff", c => { l.color = c; save(); draw(); })),
+    usesDazzle(board, l.effect) && toggle("Arco-íris", "O efeito troca de cor sozinho", l.dazzle, on => { l.dazzle = on; save(); showKeys(); }),
+    usesDirection(board, l.effect) && row("Direção", "", select([[0, "Para cima"], [1, "Para baixo"], [2, "Para a esquerda"], [3, "Para a direita"]],
+      String(l.direction || 0), v => { l.direction = +v; save(); showKeys(); })),
+    l.effect !== "off" && range("Brilho", "", 10, 100, 10, l.brightness, change(v => l.brightness = v)),
+    !["static", "off"].includes(l.effect) && range("Velocidade", "", 1, 5, 1, l.speed, change(v => l.speed = v))];
+}
+
+/* The Magnético tab and its live test */
+
+function ensureMagnet(p = profile()) {
+  if (!p.magnet || typeof p.magnet !== "object") p.magnet = emptyMagnet();
+  if (!p.magnet.Keys) p.magnet.Keys = {};
+  return p.magnet;
+}
+const magnetSample = () => magnetKey(profile().magnet, magnetPerKey && selected !== null ? selected : 16);
+function editMagnet(field, value) {
+  const m = ensureMagnet();
+  const ids = magnetPerKey ? [selected ?? 16] : state.keys.filter(k => k.id !== FN).map(k => k.id);
+  for (const id of ids) setMagnetValue(m, id, field, value);
+  save();
+  showKeys();
+}
+function mmField(text, field, value, disabled, set) {
+  const [min, max] = LIMITS[field];
+  const num = el("input", { type: "number", min, max, step: 0.01, value: fmtMM(value), disabled });
+  const slider = el("input", {
+    type: "range", min, max, step: 0.01, value, disabled,
+    oninput: e => { num.value = fmtMM(e.target.value); set(+e.target.value); },
+  });
+  num.onchange = e => {
+    const v = clampMM(field, e.target.value);
+    e.target.value = fmtMM(v);
+    slider.value = v;
+    set(v);
+  };
+  return el("label", { className: "row mmrow" }, el("span", {}, text),
+    el("span", { className: "mm" }, slider, num, el("small", {}, "mm")));
+}
+
+function readMagnet(btn) {
+  busy(btn, "Lendo…", async () => {
+    const m = await go("ReadMagnet", state.board, slot);
+    if (isProtected(profile())) setSnapPairs(m, []);
+    profile().magnet = m;
+    save();
+    draw();
+    toast("Valores magnéticos lidos do teclado.");
+  });
+}
+
+function clearDepth() {
+  $("keys").classList.remove("testing");
+  for (const { el: e } of keys.values()) { e.style.removeProperty("--sink"); e.classList.remove("hot"); }
+  $("tip").classList.remove("show");
+}
+async function startTest() {
+  if (!status.connected) { toast("Conecte o teclado para testar as teclas."); return; }
+  try {
+    await go("StartMonitor", state.board);
+    monitoring = true;
+    $("keys").classList.add("testing");
+    draw();
+  } catch (e) {
+    monitoring = false;
+    fail(e);
+  }
+}
+async function stopTest() {
+  if (!monitoring) return;
+  monitoring = false;
+  clearDepth();
+  try { await go("StopMonitor", state.board); } catch (e) { fail(e); }
+  if (tab === "magnet") draw();
+}
+
+function magnetPanel() {
+  const p = profile(), guard = isProtected(p);
+  // A Valorant profile takes no native Snap Tap: drop pairs read from elsewhere.
+  if (guard && p.magnet && snapPairs(p.magnet).length) {
+    setSnapPairs(p.magnet, []);
+    save();
+  }
+  // When the profile has no magnetic values yet and the keyboard is here, read
+  // them once as the tab opens.
+  const key = `${state.board}:${slot}`;
+  if (status.connected && !p.magnet && !magnetFetched.has(key)) {
+    magnetFetched.add(key);
+    go("ReadMagnet", state.board, slot).then(m => {
+      const cur = profile();
+      if (cur.slot !== slot) return;
+      if (isProtected(cur)) setSnapPairs(m, []);
+      cur.magnet = m;
+      save();
+      if (tab === "magnet") draw();
+    }, e => { magnetFetched.delete(key); fail(e); });
+  }
+  const first = state.keys.find(k => k.id !== FN)?.id ?? 0;
+  if (magnetPerKey && selected === null) selected = first;
+  const k = keys.get(selected)?.key;
+  const v = magnetSample();
+  const values = el("div", { className: "stack" },
+    mmField("Acionamento", "Press", v.Press, false, x => editMagnet("Press", x)),
+    mmField("Soltura", "Release", v.Release, false, x => editMagnet("Release", x)),
+    toggle("Rapid Trigger", "Soltar e voltar a apertar sem passar pelo acionamento", v.RT, on => editMagnet("RT", on)),
+    mmField("RT ao descer", "RTPress", v.RTPress, !v.RT, x => editMagnet("RTPress", x)),
+    mmField("RT ao subir", "RTRelease", v.RTRelease, !v.RT, x => editMagnet("RTRelease", x)),
+    mmField("Zona morta de cima", "TopDead", v.TopDead, false, x => editMagnet("TopDead", x)),
+    mmField("Zona morta de baixo", "BottomDead", v.BottomDead, false, x => editMagnet("BottomDead", x)));
+
+  const out = [head("Magnético", magnetPerKey ? (k ? k.name : "Escolha uma tecla no teclado") : "Todas as teclas"),
+    seg([[false, "Todas as teclas"], [true, "Por tecla"]], magnetPerKey, on => {
+      magnetPerKey = on;
+      if (on && selected === null) selected = first;
+      draw();
+    }, { className: "seg wide" }),
+    magnetPerKey && !k && el("p", { className: "hint" }, "Clique numa tecla do teclado 3D para ajustar só ela."),
+    !status.connected && !p.magnet && el("p", { className: "note" }, "Conecte o teclado e use Ler do teclado para ver os valores dele."),
+    values,
+    el("div", { className: "chips" },
+      button("Ler do teclado", e => readMagnet(e.currentTarget), { disabled: !status.connected }),
+      button("Gravar no teclado", () => $("write").click(), { className: "btn primary" })),
+    el("p", { className: "hint" }, "As mudanças ficam neste perfil e vão para o teclado em Gravar no teclado.")];
+
+  const usable = state.keys.filter(x => x.hex && x.id !== FN);
+  const opts = usable.map(x => [x.id, x.name]);
+  const pairs = p.magnet ? snapPairs(p.magnet) : [];
+  const set = f => { f(); setSnapPairs(ensureMagnet(p), pairs); save(); draw(); };
+  out.push(el("div", {}, el("h3", {}, "Snap Tap nativo"),
+    guard ? el("p", { className: "note" }, "Snap Tap no teclado não é permitido em perfis do Valorant")
+      : [el("div", { className: "list" }, pairs.map((pair, i) => el("div", { className: "row" },
+        select(opts, pair[0], v => set(() => pair[0] = +v), { "aria-label": "Primeira tecla" }),
+        select(opts, pair[1], v => set(() => pair[1] = +v), { "aria-label": "Segunda tecla" }),
+        button("×", () => set(() => pairs.splice(i, 1)), { title: "Remover", "aria-label": "Remover par" })))),
+      el("div", { className: "chips", style: "margin-top:6px" }, button("Adicionar par", () => set(() => {
+        pairs.push(pairs.some(x => x.includes(16)) ? [29, 31] : [16, 30]);
+      }))),
+      !p.magnet && el("p", { className: "hint" }, "Leia do teclado para ver os pares que já estão nele.")]));
+
+  out.push(el("div", {}, el("h3", {}, "Testar teclas ao vivo"),
+    el("div", { className: "chips" }, monitoring
+      ? button("Parar teste", () => stopTest(), { className: "btn rec" })
+      : button("Testar teclas ao vivo", () => startTest(), { disabled: !status.connected })),
+    el("p", { className: "hint" }, monitoring ? "Aperte as teclas e veja a profundidade em mm." : "As teclas do desenho afundam conforme a profundidade real.")));
+  return out;
+}
+
+/* Calibration wizard */
+
+function calibDialog() {
+  let d = $("calib");
+  if (!d) {
+    d = el("dialog", { id: "calib" });
+    d.addEventListener("cancel", e => { e.preventDefault(); cancelCalib(); });
+    document.body.append(d);
+  }
+  return d;
+}
+function renderCalib() {
+  const d = calibDialog();
+  const step = calibState?.step || 1;
+  const started = !!calibState?.running;
+  const text = !started ? "O assistente tem dois passos. Não calibre durante jogos."
+    : step === 1 ? "Solte todas as teclas e espere. Lendo o mínimo…"
+      : "Aperte cada tecla até o fundo, uma por uma. Depois clique em Concluir.";
+  d.replaceChildren(
+    el("h2", {}, "Calibrar teclas"),
+    el("p", { className: "warn" }, "Não calibre durante jogos."),
+    el("p", {}, text),
+    el("div", {}, !started
+      ? [button("Começar", () => beginCalib()), button("Cancelar", () => cancelCalib())]
+      : step === 1 ? [button("Cancelar", () => cancelCalib())]
+        : [button("Cancelar", () => cancelCalib()), button("Concluir", () => finishCalib(), { className: "btn primary" })]));
+  if (!d.open) d.showModal();
+}
+async function calibSend(cmds) {
+  for (const [step, start] of cmds) await go("Calibrate", state.board, step, start);
+}
+async function beginCalib() {
+  if (!status.connected) { fail("Conecte o teclado para calibrar."); return; }
+  try {
+    const s = calibStart();
+    calibState = s.state;
+    await calibSend(s.commands);
+    renderCalib();
+    clearTimeout(calibTimer);
+    calibTimer = setTimeout(async () => {
+      if (!calibState?.running || calibState.step !== 1) return;
+      try {
+        const n = calibNext(calibState);
+        calibState = n.state;
+        await calibSend(n.commands);
+        renderCalib();
+      } catch (e) { fail(e); }
+    }, 2000);
+  } catch (e) { fail(e); }
+}
+async function finishCalib() {
+  clearTimeout(calibTimer);
+  try {
+    const f = calibFinish(calibState);
+    calibState = f.state;
+    await calibSend(f.commands);
+    calibDialog().close();
+    toast("Teclas calibradas.");
+  } catch (e) { fail(e); }
+}
+async function cancelCalib() {
+  clearTimeout(calibTimer);
+  try {
+    const c = calibCancel(calibState || { active: null });
+    calibState = c.state;
+    await calibSend(c.commands);
+  } catch (e) { fail(e); }
+  calibState = null;
+  calibDialog().close();
 }
 
 function editSteps(f) {
@@ -488,6 +750,20 @@ function autoPanel() {
 }
 
 let programs = null;
+// Reads the state again after an import replaced the profile.
+async function reload() {
+  const keep = slot;
+  const next = await go("State");
+  state = next;
+  ({ config: cfg, status } = next);
+  slot = cfg.profiles.some(p => p.slot === keep) ? keep : status.active;
+  selected = null; fn = false; macroID = null; info = null; programs = null; options = null; optionsBoard = null; optionsLoading = false;
+  magnetFetched.clear();
+  build();
+  boardLook();
+  look();
+  draw(true);
+}
 function gamesPanel() {
   const p = profile();
   const add = exe => {
@@ -506,6 +782,18 @@ function gamesPanel() {
     slot = 0;
     save(); draw(true);
   };
+  const exportProfile = e => busy(e.currentTarget, "Salvando…", async () => {
+    const path = await go("ExportProfile", state.board, slot);
+    if (path) toast("Perfil exportado.");
+  });
+  const importProfile = async () => {
+    if (!await ask(`Importar um arquivo para o perfil "${p.name}"?\n\nIsso substitui as teclas, a luz e as automações deste perfil. As macros que o arquivo usa entram junto.`, "Importar")) return;
+    try {
+      await go("ImportProfile", state.board, slot);
+      await reload();
+      toast("Perfil importado.");
+    } catch (e) { fail(e); }
+  };
   return [head("Perfil e jogos", "O perfil entra sozinho quando um destes jogos está na frente"),
     el("input", { value: p.name, "aria-label": "Nome do perfil", maxLength: 24, oninput: e => { p.name = e.target.value || "Perfil"; save(); showScope(); } }),
     el("div", { className: "list" }, p.games.map(g => el("div", { className: "row" }, el("span", {}, g), button("Remover", () => { p.games = p.games.filter(x => x !== g); save(); draw(); })))),
@@ -513,8 +801,33 @@ function gamesPanel() {
       !programs.length && el("p", { className: "hint" }, "Abra o jogo e tente de novo, ou procure o arquivo."))
       : null,
     el("div", { className: "chips" }, button("Adicionar jogo aberto", () => go("Programs").then(x => { programs = x; draw(); }, fail)), button("Procurar arquivo", () => go("PickProgram").then(add, fail))),
+    el("div", {}, el("h3", {}, "Perfil em arquivo"),
+      el("p", { className: "hint", style: "margin-bottom:8px" }, "Leva o perfil para outro PC ou guarda uma cópia."),
+      el("div", { className: "chips" }, button("Exportar este perfil", exportProfile), button("Importar para este perfil", importProfile))),
     !(cfg.written || []).includes(slot) && p.games.length > 0 && el("p", { className: "note" }, "Grave este perfil no teclado para ele entrar sozinho."),
     slot > 0 && el("div", {}, button("Apagar perfil", remove, { className: "btn danger" }))];
+}
+
+const OPTION_DEFAULTS = { Polling: 8000, Debounce: 0, RTStab: 0, AntiMistouch: false, WASDSwap: false };
+// Reads the FUN60 performance settings once per keyboard, when Ajustes opens.
+function ensureOptions() {
+  if (!isFun60()) return;
+  if (optionsBoard !== state.board) {
+    optionsBoard = state.board;
+    options = null;
+    optionsLoading = false;
+  }
+  if (optionsLoading || !status.connected || options) return;
+  optionsLoading = true;
+  go("ReadOptions", state.board).then(o => {
+    options = { ...OPTION_DEFAULTS, ...o };
+    optionsLoading = false;
+    if (tab === "device") draw();
+  }, e => {
+    options = { ...OPTION_DEFAULTS };
+    optionsLoading = false;
+    fail(e);
+  });
 }
 
 function devicePanel() {
@@ -534,19 +847,44 @@ function devicePanel() {
       toast("Perfil do teclado restaurado.");
     }, fail);
   };
+  let performance = null;
+  if (isFun60()) {
+    ensureOptions();
+    const o = options || { ...OPTION_DEFAULTS };
+    const apply = e => busy(e.currentTarget, "Aplicando…", async () => {
+      await go("WriteOptions", state.board, o);
+      toast("Ajustes aplicados no teclado.");
+    });
+    performance = el("div", {}, el("h3", {}, "Desempenho"),
+      row("Polling", "", select([[8000, "8000 Hz"], [4000, "4000 Hz"], [2000, "2000 Hz"], [1000, "1000 Hz"], [500, "500 Hz"], [250, "250 Hz"], [125, "125 Hz"]],
+        String(o.Polling), v => o.Polling = +v)),
+      row("Debounce", "", el("span", {}, el("input", {
+        type: "number", min: 0, max: 255, value: o.Debounce,
+        onchange: e => { o.Debounce = e.target.value = Math.min(Math.max(Math.round(+e.target.value) || 0, 0), 255); },
+      }), " ms")),
+      range("RT Stab", "Estabiliza o Rapid Trigger", 0, 5, 1, o.RTStab, v => o.RTStab = v),
+      toggle("Antitoque acidental", "", o.AntiMistouch, on => o.AntiMistouch = on),
+      toggle("Trocar WASD e setas", "", o.WASDSwap, on => o.WASDSwap = on),
+      el("p", { className: "hint", style: "margin-top:6px" }, "Estes ajustes valem para o teclado todo, não só para este perfil."),
+      el("div", { className: "chips", style: "margin-top:8px" }, button("Aplicar no teclado", apply, { disabled: !status.connected })));
+  }
   return [head("Ajustes"),
     el("div", { className: "stack" },
       toggle("Animações", "", !cfg.still, on => { cfg.still = !on; look(); save(); setLook(); animate(); }),
       toggle("Tema escuro", "", cfg.dark, on => { cfg.dark = on; look(); save(); setLook(); }),
       toggle("Iniciar com o Windows", "", state.autostart, on => go("SetAutostart", on).then(() => state.autostart = on, e => { fail(e); draw(); }))),
     el("div", {}, el("h3", {}, "Teclado"), el("p", { className: "hint" }, !info ? "Lendo…" : info.error ? info.error : `${model}, firmware ${info.firmware}`)),
+    performance,
+    isFun60() && el("div", {}, el("h3", {}, "Calibrar teclas"),
+      el("p", { className: "hint", style: "margin-bottom:8px" }, "Um assistente em dois passos: soltar todas as teclas e depois apertar cada uma até o fundo."),
+      button("Calibrar teclas", () => { calibState = null; renderCalib(); }, { disabled: !status.connected })),
     el("div", {}, el("h3", {}, "Voltar ao original"),
       el("p", { className: "hint", style: "margin-bottom:8px" }, isFun60()
         ? "Volta o perfil ao que estava no teclado antes da primeira gravação, pela cópia que o app guardou."
         : "Vale para o perfil selecionado. Fn + Esc + Q no teclado apaga todos."),
       button("Restaurar no teclado", restore, { className: "btn danger" }))];
 }
-const PANELS = { keys: keyPanel, light: lightPanel, macros: macroPanel, auto: autoPanel, games: gamesPanel, device: devicePanel };
+const PANELS = { keys: keyPanel, magnet: magnetPanel, light: lightPanel, macros: macroPanel, auto: autoPanel, games: gamesPanel, device: devicePanel };
 
 /* Drawing */
 
@@ -570,6 +908,9 @@ let switching = false;
 async function switchBoard(id) {
   if (switching || id === state.board) return;
   switching = true;
+  monitoring = false;
+  clearDepth();
+  options = null; optionsBoard = null; optionsLoading = false; magnetPerKey = false;
   try {
     try { await flush(); } catch (e) { fail(e); return; } // save the board being left first
     const before = cfg; // theme and animations belong to the app, not to one keyboard
@@ -614,9 +955,11 @@ function look() {
 const focusable = () => [...$("panel").querySelectorAll("button, input, select")];
 
 function draw(fresh = false) {
+  if (!tabs().some(([id]) => id === tab)) tab = "keys";
+  if (tab !== "magnet" && monitoring) stopTest();
   const panel = $("panel"), top = panel.scrollTop, focus = focusable().indexOf(document.activeElement);
-  $("rail").replaceChildren(...TABS.map(([id, name]) => el("button", { role: "tab", "aria-selected": tab === id, title: name, onclick() {
-    capture = null; tab = id; selected = null; info = null; programs = null; fn = false; draw(true);
+  $("rail").replaceChildren(...tabs().map(([id, name]) => el("button", { role: "tab", "aria-selected": tab === id, title: name, onclick() {
+    capture = null; tab = id; selected = null; info = null; programs = null; fn = false; magnetPerKey = false; draw(true);
   } }, icon(id), el("span", {}, name))));
   showBoard();
   showScope();
@@ -685,8 +1028,27 @@ Events.On("status", e => {
   showStatus();
   showBoard();
   showScope();
+  if (!s.connected && monitoring) stopTest();
+  if (was.connected !== s.connected) {
+    options = null;
+    optionsLoading = false;
+    if (["device", "magnet"].includes(tab)) draw();
+  }
   if (tab === "auto" && was.blocked !== s.blocked) draw();
 });
+Events.On("depth", e => {
+  if (!monitoring) return;
+  const d = Array.isArray(e.data) ? e.data[0] : e.data;
+  const entry = d && keys.get(d.key);
+  if (!entry) return;
+  entry.el.style.setProperty("--sink", depthRatio(d.mm).toFixed(3));
+  entry.el.classList.add("hot");
+  placeTip(entry.key.id, el("b", {}, entry.key.name), el("span", {}, fmtMM(d.mm) + " mm"));
+});
+// Hiding the window or leaving the tab turns the live test off, so the
+// keyboard never keeps sending depth reports in the background.
+document.addEventListener("visibilitychange", () => { if (document.hidden && monitoring) stopTest(); });
+addEventListener("pagehide", () => { if (monitoring) stopTest(); });
 Events.On("boards", e => {
   const raw = Array.isArray(e.data) ? e.data : [], list = Array.isArray(raw[0]) ? raw[0] : raw;
   if (!list.length || !list.every(b => b && typeof b.id === "string")) return;

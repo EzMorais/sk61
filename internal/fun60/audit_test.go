@@ -1,7 +1,10 @@
 package fun60
 
 import (
+	"context"
+	"os"
 	"testing"
+	"time"
 
 	"sk61/internal/kb"
 	"sk61/internal/profile"
@@ -124,5 +127,70 @@ func TestMacroSlotsStayWithTheirMacro(t *testing.T) {
 	}
 	if string(f.macro[slotB]) != bytesB {
 		t.Errorf("macro C overwrote slot %d, which profile 2 uses for B", slotB)
+	}
+}
+
+// blockingReader is a depth report stream that waits until it is closed.
+type blockingReader struct{ closed chan struct{} }
+
+func (r *blockingReader) read([]byte) (int, error) { <-r.closed; return 0, context.Canceled }
+func (r *blockingReader) close() error {
+	select {
+	case <-r.closed:
+	default:
+		close(r.closed)
+	}
+	return nil
+}
+
+// The live key test can run for minutes. It must not hold the device lock
+// all that time, or profile switching (and the 1 s loop that also turns
+// automations off for Valorant) would wait for it.
+func TestMonitorDoesNotHoldTheDeviceLock(t *testing.T) {
+	oldDevice, oldReports := openDevice, openReports
+	defer func() { openDevice, openReports = oldDevice, oldReports }()
+	openDevice = func() (devicePort, error) { return nopCloser{newFake()}, nil }
+	openReports = func() (reportReader, error) { return &blockingReader{closed: make(chan struct{})}, nil }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Monitor(ctx, func(int, float64) {}) }()
+	time.Sleep(50 * time.Millisecond)
+	if !mu.TryLock() {
+		cancel()
+		<-done
+		t.Fatal("Monitor holds the device lock while it waits for reports")
+	}
+	mu.Unlock()
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+type nopCloser struct{ port }
+
+func (nopCloser) close() {}
+
+// On the real keyboard, stopping the live test must return quickly even when
+// no key report arrives: the report read must be cancellable. It only turns
+// the depth reports (0x1B) on and off, which the keyboard does not store.
+// Set FUN60LIVE=1 to run it.
+func TestMonitorStopsOnRealKeyboard(t *testing.T) {
+	if os.Getenv("FUN60LIVE") == "" {
+		t.Skip("set FUN60LIVE=1 to toggle the live key test on the connected keyboard")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Monitor(ctx, func(int, float64) {}) }()
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Monitor did not stop within 3 s after cancel: the report read is not cancellable")
 	}
 }

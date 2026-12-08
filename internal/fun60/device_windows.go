@@ -2,6 +2,7 @@ package fun60
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -72,13 +73,13 @@ func knownPID(low string) bool {
 	return false
 }
 
-func createFile(path string, access uint32) (windows.Handle, error) {
+func createFile(path string, access, flags uint32) (windows.Handle, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return 0, err
 	}
 	h, err := windows.CreateFile(name, access,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, 0, 0)
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, flags, 0)
 	if errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		return 0, ErrBusy
 	}
@@ -106,7 +107,7 @@ func capsOf(h windows.Handle) (hidpCaps, bool) {
 // collection with the vendor feature reports. It returns ErrBusy when the
 // interface exists but another program holds it.
 func isConfig(path string) (bool, error) {
-	h, err := createFile(path, 0)
+	h, err := createFile(path, 0, 0)
 	if err != nil {
 		return false, err
 	}
@@ -162,7 +163,7 @@ func open() (*device, error) {
 	if err != nil {
 		return nil, err
 	}
-	h, err := createFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE)
+	h, err := createFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -170,6 +171,36 @@ func open() (*device, error) {
 }
 
 func (d *device) close() { windows.CloseHandle(d.h) }
+
+// devicePort is the configuration handle the entry points open.
+type devicePort interface {
+	port
+	close()
+}
+
+// openDevice opens the configuration collection. Tests replace it.
+var openDevice = func() (devicePort, error) {
+	d, err := open()
+	if err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// DevicePort is the type openDevice returns, so tests in other packages can
+// replace the opener.
+type DevicePort = devicePort
+
+// SetDeviceOpener replaces the keyboard opener and returns the previous one.
+// Tests use it; the app never does.
+func SetDeviceOpener(fn func() (DevicePort, error)) func() (DevicePort, error) {
+	old := openDevice
+	openDevice = fn
+	return old
+}
+
+// openReports opens the depth report collection. Tests replace it.
+var openReports = openInput
 
 func (d *device) set(r []byte) error {
 	buf := make([]byte, featureBytes)
@@ -188,9 +219,9 @@ func (d *device) get(cmd byte, args ...byte) ([]byte, error) {
 	req := command()
 	req[0] = cmd
 	copy(req[1:], args)
-	// GET_KEYMATRIX, GET_FN and GET_USERPIC answer raw, with 64 bytes and no
-	// command echo.
-	raw := cmd == opGetMatrix || cmd == opGetFn || cmd == opGetUserpic
+	// GET_KEYMATRIX, GET_FN, GET_USERPIC and GET_MULTI_MAGNETISM answer raw,
+	// with 64 bytes and no command echo.
+	raw := cmd == opGetMatrix || cmd == opGetFn || cmd == opGetUserpic || cmd == opGetMagnet
 	tries := getTries
 	if raw {
 		tries = rawTries
@@ -236,7 +267,7 @@ func (d *device) get(cmd byte, args ...byte) ([]byte, error) {
 func Read() (Info, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	d, err := open()
+	d, err := openDevice()
 	if err != nil {
 		return Info{}, err
 	}
@@ -249,7 +280,7 @@ func Read() (Info, error) {
 func Write(c *profile.Config, slot int, backupDir string) error {
 	mu.Lock()
 	defer mu.Unlock()
-	d, err := open()
+	d, err := openDevice()
 	if err != nil {
 		return err
 	}
@@ -261,7 +292,7 @@ func Write(c *profile.Config, slot int, backupDir string) error {
 func Restore(slot int, backupDir string) error {
 	mu.Lock()
 	defer mu.Unlock()
-	d, err := open()
+	d, err := openDevice()
 	if err != nil {
 		return err
 	}
@@ -276,7 +307,7 @@ func SetProfile(slot int) error {
 	if slot < 0 || slot >= profile.Slots {
 		return fmt.Errorf("espaço %d inválido: use de 0 a %d", slot, profile.Slots-1)
 	}
-	d, err := open()
+	d, err := openDevice()
 	if err != nil {
 		return err
 	}
@@ -286,4 +317,215 @@ func SetProfile(slot int) error {
 	}
 	pause()
 	return nil
+}
+
+// ReadMagnet reads a profile's magnetic settings without changing the active
+// profile at the end.
+func ReadMagnet(slot int) (Magnet, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	d, err := openDevice()
+	if err != nil {
+		return Magnet{}, err
+	}
+	defer d.close()
+	return readMagnet(d, slot)
+}
+
+// WriteMagnet stores the magnetic settings of a profile.
+func WriteMagnet(slot int, m Magnet) error {
+	mu.Lock()
+	defer mu.Unlock()
+	d, err := openDevice()
+	if err != nil {
+		return err
+	}
+	defer d.close()
+	return writeMagnet(d, slot, m)
+}
+
+// ReadOptions reads polling, debounce and the keyboard options.
+func ReadOptions() (Options, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	d, err := openDevice()
+	if err != nil {
+		return Options{}, err
+	}
+	defer d.close()
+	return readOptions(d)
+}
+
+// WriteOptions changes the keyboard options and confirms the read-back.
+func WriteOptions(o Options) error {
+	mu.Lock()
+	defer mu.Unlock()
+	d, err := openDevice()
+	if err != nil {
+		return err
+	}
+	defer d.close()
+	return writeOptions(d, o)
+}
+
+// CalibrateMin starts or stops the minimum (keys released) calibration.
+func CalibrateMin(start bool) error {
+	mu.Lock()
+	defer mu.Unlock()
+	d, err := openDevice()
+	if err != nil {
+		return err
+	}
+	defer d.close()
+	return calibrate(d, opCalibMin, start)
+}
+
+// CalibrateMax starts or stops the maximum (keys pressed to the bottom)
+// calibration.
+func CalibrateMax(start bool) error {
+	mu.Lock()
+	defer mu.Unlock()
+	d, err := openDevice()
+	if err != nil {
+		return err
+	}
+	defer d.close()
+	return calibrate(d, opCalibMax, start)
+}
+
+// inputPath finds the depth report collection: Usage Page 0xFFFF (or 0xFF00)
+// and Usage 1.
+func inputPath() (string, error) {
+	list, err := windows.CM_Get_Device_Interface_List("", &hidInterface, windows.CM_GET_DEVICE_INTERFACE_LIST_PRESENT)
+	if err != nil {
+		return "", err
+	}
+	for _, p := range list {
+		low := strings.ToLower(p)
+		if !strings.Contains(low, "vid_3151&pid_") || !knownPID(low) {
+			continue
+		}
+		h, err := createFile(p, 0, 0)
+		if err != nil {
+			continue
+		}
+		caps, ok := capsOf(h)
+		windows.CloseHandle(h)
+		if ok && (caps.UsagePage == 0xFFFF || caps.UsagePage == 0xFF00) && caps.Usage == 1 {
+			return p, nil
+		}
+	}
+	return "", ErrAbsent
+}
+
+type hidReport struct {
+	h     windows.Handle
+	ready windows.Handle // signals that ReadFile completed
+	stop  windows.Handle // manual-reset event: close asked the read to return
+
+	once sync.Once
+	mu   sync.Mutex
+	shut bool
+	wg   sync.WaitGroup // reads in flight, so close never frees a live buffer
+}
+
+func (r *hidReport) read(buf []byte) (int, error) {
+	r.mu.Lock()
+	if r.shut {
+		r.mu.Unlock()
+		return 0, context.Canceled
+	}
+	r.wg.Add(1)
+	r.mu.Unlock()
+	defer r.wg.Done()
+
+	ov := &windows.Overlapped{HEvent: r.ready}
+	windows.ResetEvent(r.ready)
+	err := windows.ReadFile(r.h, buf, nil, ov)
+	if err != nil && !errors.Is(err, windows.ERROR_IO_PENDING) {
+		return 0, err
+	}
+	// Wait for the report or for close. Closing without this would leave the
+	// synchronous ReadFile blocked forever after the depth reports stop.
+	event, err := windows.WaitForMultipleObjects([]windows.Handle{r.ready, r.stop}, false, windows.INFINITE)
+	if err != nil {
+		return 0, err
+	}
+	var n uint32
+	if event == windows.WAIT_OBJECT_0+1 {
+		// The buffer must stay untouched until the cancelled request is done.
+		_ = windows.CancelIoEx(r.h, ov)
+		_ = windows.GetOverlappedResult(r.h, ov, &n, true)
+		return 0, context.Canceled
+	}
+	if event != windows.WAIT_OBJECT_0 {
+		return 0, errors.New("espera do relatório interrompida")
+	}
+	if err := windows.GetOverlappedResult(r.h, ov, &n, false); err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
+// close stops any in-flight read and waits for it to leave the buffer before
+// freeing the handles. It is safe to call more than once and from any goroutine.
+func (r *hidReport) close() error {
+	r.once.Do(func() {
+		windows.SetEvent(r.stop)
+		_ = windows.CancelIoEx(r.h, nil)
+		r.mu.Lock()
+		r.shut = true
+		r.mu.Unlock()
+		r.wg.Wait()
+		windows.CloseHandle(r.h)
+		windows.CloseHandle(r.ready)
+		windows.CloseHandle(r.stop)
+	})
+	return nil
+}
+
+func openInput() (reportReader, error) {
+	p, err := inputPath()
+	if err != nil {
+		return nil, err
+	}
+	h, err := createFile(p, windows.GENERIC_READ, windows.FILE_FLAG_OVERLAPPED)
+	if err != nil {
+		return nil, err
+	}
+	ready, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	stop, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		windows.CloseHandle(ready)
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	return &hidReport{h: h, ready: ready, stop: stop}, nil
+}
+
+// Monitor follows the key depth while ctx is alive, calling depth with the app
+// key ID and the distance in millimetres. It always turns the reports off.
+// The device lock is held only for the commands, never for the report wait, so
+// the rest of the app keeps talking to the keyboard during a live test.
+func Monitor(ctx context.Context, depth func(keyID int, mm float64)) error {
+	return MonitorReady(ctx, depth, nil)
+}
+
+// MonitorReady is Monitor with a ready callback that fires once, before the
+// wait, with whether the reports really started. The app uses it to tell the
+// window the live test is running.
+func MonitorReady(ctx context.Context, depth func(keyID int, mm float64), ready func(error)) error {
+	d, err := openDevice()
+	if err != nil {
+		if ready != nil {
+			ready(err)
+		}
+		return err
+	}
+	defer d.close()
+	return monitorReady(lockedPort{d}, ctx, depth, ready, openReports)
 }
