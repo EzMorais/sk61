@@ -28,19 +28,34 @@ type fake struct {
 	userpic []byte
 	order   []string
 	bend    bool // makes the matrix read back different from what was written
+
+	// Magnetic tables and keyboard options are per profile: they follow the
+	// active profile, like the real keyboard.
+	magnets  []map[byte][]byte
+	polling  int
+	debounce int
+	opts     [5]byte
+	raw      map[byte][]byte // exact replies, when a test loads real answers
+	commits  []byte          // commit byte of each SET_MULTI_MAGNETISM
+	probes   []byte          // commands sent by the calibration and monitor steps
+	reports  []byte          // enable byte of each SET_MAGNETISM_REPORT
+	bendMag  byte            // when set, this sub reads back changed by one
 }
 
 func newFake() *fake { return newFakeFor(0) }
 
 func newFakeFor(slot int) *fake {
 	f := &fake{
-		matrix: make([][4]byte, matrixPositions),
-		fn:     make([][4]byte, matrixPositions),
-		colors: make([][3]byte, matrixPositions),
-		macro:  map[int][]byte{},
+		matrix:  make([][4]byte, matrixPositions),
+		fn:      make([][4]byte, matrixPositions),
+		colors:  make([][3]byte, matrixPositions),
+		macro:   map[int][]byte{},
+		magnets: newMagnetTables(),
+		bendMag: 0xEE,
 	}
 	copy(f.matrix, factoryMatrix[:])
 	copy(f.fn, factoryFn[slot][:])
+	f.profile = slot
 	return f
 }
 
@@ -90,6 +105,25 @@ func (f *fake) set(r []byte) error {
 	case opSetLED:
 		f.light = ledParams{Mode: r[1], Speed: r[2], Brightness: r[3], Option: r[4], R: r[5], G: r[6], B: r[7]}
 		f.order = append(f.order, "light")
+	case opSetMagnet:
+		f.setMagnet(r[1], int(r[3]), r[8:])
+		f.order = append(f.order, "magnet")
+		f.commits = append(f.commits, r[4])
+	case opSetPolling:
+		f.polling = int(r[1])
+		f.order = append(f.order, "polling")
+	case opSetDebounce:
+		f.debounce = int(r[1])
+		f.order = append(f.order, "debounce")
+	case opSetOptions:
+		copy(f.opts[:], r[1:6])
+		f.order = append(f.order, "options")
+	case opSetMagnetReport, opCalibMin, opCalibMax:
+		f.probes = append(f.probes, r[0])
+		if r[0] == opSetMagnetReport {
+			f.reports = append(f.reports, r[1])
+		}
+		f.order = append(f.order, "probe")
 	default:
 		return errors.New("comando inesperado")
 	}
@@ -97,9 +131,37 @@ func (f *fake) set(r []byte) error {
 }
 
 func (f *fake) get(cmd byte, args ...byte) ([]byte, error) {
+	if f.raw != nil {
+		if d, ok := f.raw[cmd]; ok {
+			return d, nil
+		}
+	}
 	switch cmd {
 	case opGetVersion:
 		return f.getVersion(), nil
+	case opGetProfile:
+		d := make([]byte, 64)
+		d[0], d[1] = opGetProfile, byte(f.profile)
+		return d, nil
+	case opGetMagnet:
+		return f.magnetPage(args[0], int(args[2])), nil
+	case opGetPolling:
+		d := make([]byte, 64)
+		d[0], d[1] = opGetPolling, byte(f.polling)
+		return d, nil
+	case opGetDebounce:
+		d := make([]byte, 64)
+		d[0], d[1] = opGetDebounce, byte(f.debounce)
+		return d, nil
+	case opGetOptions:
+		d := make([]byte, 64)
+		d[0] = opGetOptions
+		copy(d[1:], f.opts[:])
+		return d, nil
+	case opGetFeatureList:
+		d := make([]byte, 64)
+		d[0] = opGetFeatureList
+		return d, nil
 	case opGetMatrix:
 		page := int(args[2])
 		return f.tableBytes(f.matrix, page, f.bend && page == 0), nil

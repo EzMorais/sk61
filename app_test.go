@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"sk61/internal/auto"
 	"sk61/internal/fun60"
@@ -535,5 +537,272 @@ func TestUseRefusesProfileNotOnTheKeyboard(t *testing.T) {
 	}
 	if len(*sent) != 0 {
 		t.Errorf("sent %d reports for an unwritten profile", len(*sent))
+	}
+}
+
+// fakeHall is a FUN60 that also offers the Hall-effect functions.
+type fakeHall struct {
+	*fakeDriver
+	magnet  profile.Magnet
+	options fun60.Options
+	calib   []string
+	depth   func(int, float64)
+	running bool
+	starts  int
+	stops   int
+}
+
+func (f *fakeHall) ReadMagnet(int) (profile.Magnet, error) { return f.magnet, nil }
+func (f *fakeHall) ReadOptions() (fun60.Options, error)    { return f.options, nil }
+func (f *fakeHall) WriteOptions(o fun60.Options) error     { f.options = o; return nil }
+func (f *fakeHall) Calibrate(step string, _ bool) error    { f.calib = append(f.calib, step); return nil }
+func (f *fakeHall) StartMonitor(depth func(int, float64)) error {
+	f.depth, f.running = depth, true
+	f.starts++
+	return nil
+}
+func (f *fakeHall) StopMonitor() error {
+	if f.running {
+		f.running = false
+		f.stops++
+	}
+	return nil
+}
+
+// hallApp builds an app with the FUN60 on a fake that understands magnetics.
+func hallApp(t *testing.T, fn *fakeHall) *App {
+	t.Helper()
+	sk := &fakeDriver{idv: sk61ID, namev: "SK61"}
+	a := &App{boards: map[string]*board{}, order: []string{sk61ID, fun60ID}, cur: fun60ID,
+		setRules: func(auto.Rules) error { return nil }}
+	a.boards[sk61ID] = &board{drv: sk, path: filepath.Join(t.TempDir(), "config.json"), cfg: profile.Default()}
+	a.boards[fun60ID] = &board{drv: fn, path: filepath.Join(t.TempDir(), "fun60pro.json"), cfg: profile.Default()}
+	return a
+}
+
+func TestMagnetReachesTheDriver(t *testing.T) {
+	sk := &fakeDriver{idv: sk61ID, namev: "SK61"}
+	var got *profile.Magnet
+	fn := &fakeDriver{idv: fun60ID, namev: "FUN60 Pro", onWrite: func(c *profile.Config) {
+		got = c.Profile(2).Magnet
+	}}
+	a := boardApp(t, sk, fn, profile.Default(), profile.Default())
+	want := &profile.Magnet{Keys: map[int]profile.KeyMagnet{
+		29: {Press: 0.5, Release: 0.4, RTPress: 0.1, RTRelease: 0.1, BottomDead: 0.1, TopDead: 0.1, RT: true, Partner: 31},
+	}}
+	a.boards[fun60ID].cfg.Profiles[2].Magnet = want
+
+	if err := a.Write(fun60ID, 2); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("driver got %+v, want %+v", got, want)
+	}
+}
+
+func TestSaveRejectsNativeSnapTapInValorant(t *testing.T) {
+	sk := &fakeDriver{idv: sk61ID, namev: "SK61"}
+	fn := &fakeDriver{idv: fun60ID, namev: "FUN60 Pro", check: fun60.Check}
+	a := boardApp(t, sk, fn, profile.Default(), profile.Default())
+
+	c := profile.Default()
+	c.Profiles[1].Magnet = &profile.Magnet{Keys: map[int]profile.KeyMagnet{
+		29: {Mode: 7, Partner: 31},
+		31: {Mode: 7, Partner: 29},
+	}}
+	err := a.Save(fun60ID, c)
+	if err == nil {
+		t.Fatal("Save accepted native Snap Tap in a Valorant profile")
+	}
+	if err.Error() != "Snap Tap no teclado não é permitido em perfis do Valorant" {
+		t.Errorf("error %q", err)
+	}
+}
+
+func TestFun60OnlyMethodsOnSk61(t *testing.T) {
+	sk := &fakeDriver{idv: sk61ID, namev: "SK61"}
+	fn := &fakeDriver{idv: fun60ID, namev: "FUN60 Pro"}
+	a := boardApp(t, sk, fn, profile.Default(), profile.Default())
+
+	check := func(name string, err error) {
+		t.Helper()
+		if err == nil || err.Error() != "função só disponível no FUN60 Pro" {
+			t.Errorf("%s: err = %v, want função só disponível no FUN60 Pro", name, err)
+		}
+	}
+	_, err := a.ReadMagnet(sk61ID, 0)
+	check("ReadMagnet", err)
+	_, err = a.ReadOptions(sk61ID)
+	check("ReadOptions", err)
+	check("WriteOptions", a.WriteOptions(sk61ID, fun60.Options{}))
+	check("Calibrate", a.Calibrate(sk61ID, "min", true))
+	check("StartMonitor", a.StartMonitor(sk61ID))
+	check("StopMonitor", a.StopMonitor(sk61ID))
+}
+
+func TestFun60MethodsUseTheHallDriver(t *testing.T) {
+	fn := &fakeHall{fakeDriver: &fakeDriver{idv: fun60ID, namev: "FUN60 Pro"}}
+	a := hallApp(t, fn)
+	fn.magnet = profile.Magnet{Keys: map[int]profile.KeyMagnet{29: {Press: 0.5}}}
+	fn.options = fun60.Options{Polling: 8000, Debounce: 0, RTStab: 2}
+
+	got, err := a.ReadMagnet(fun60ID, 0)
+	if err != nil || !reflect.DeepEqual(got, fn.magnet) {
+		t.Errorf("ReadMagnet = %+v, %v", got, err)
+	}
+	o, err := a.ReadOptions(fun60ID)
+	if err != nil || o != fn.options {
+		t.Errorf("ReadOptions = %+v, %v", o, err)
+	}
+	want := fun60.Options{Polling: 1000, Debounce: 5, AntiMistouch: true, RTStab: 1, WASDSwap: true}
+	if err := a.WriteOptions(fun60ID, want); err != nil {
+		t.Fatal(err)
+	}
+	if fn.options != want {
+		t.Errorf("options = %+v, want %+v", fn.options, want)
+	}
+	if err := a.Calibrate(fun60ID, "min", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Calibrate(fun60ID, "max", false); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(fn.calib, []string{"min", "max"}) {
+		t.Errorf("calib = %v", fn.calib)
+	}
+	if err := a.Calibrate(fun60ID, "lado", true); err == nil {
+		t.Error("an unknown calibration step was accepted")
+	}
+}
+
+func TestStartMonitorReportsABusyKeyboard(t *testing.T) {
+	old := fun60.SetDeviceOpener(func() (fun60.DevicePort, error) { return nil, fun60.ErrBusy })
+	defer fun60.SetDeviceOpener(old)
+
+	d := &fun60Driver{}
+	start := time.Now()
+	if err := d.StartMonitor(func(int, float64) {}); !errors.Is(err, fun60.ErrBusy) {
+		t.Fatalf("StartMonitor = %v, want ErrBusy", err)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("StartMonitor took %v, want no more than 2 s", took)
+	}
+	// A failed start must leave the driver ready to try again.
+	if err := d.StartMonitor(func(int, float64) {}); !errors.Is(err, fun60.ErrBusy) {
+		t.Errorf("second StartMonitor = %v, want ErrBusy again", err)
+	}
+}
+
+func TestStopMonitorTurnsTheReportsOff(t *testing.T) {
+	fn := &fakeHall{fakeDriver: &fakeDriver{idv: fun60ID, namev: "FUN60 Pro"}}
+	a := hallApp(t, fn)
+	if err := a.StartMonitor(fun60ID); err != nil {
+		t.Fatal(err)
+	}
+	if !fn.running {
+		t.Fatal("monitor not started")
+	}
+	if err := a.StopMonitor(fun60ID); err != nil {
+		t.Fatal(err)
+	}
+	if fn.running || fn.stops != 1 {
+		t.Errorf("running = %v, stops = %d, want off once", fn.running, fn.stops)
+	}
+}
+
+func TestShutdownStopsTheMonitor(t *testing.T) {
+	fn := &fakeHall{fakeDriver: &fakeDriver{idv: fun60ID, namev: "FUN60 Pro"}}
+	a := hallApp(t, fn)
+	if err := a.StartMonitor(fun60ID); err != nil {
+		t.Fatal(err)
+	}
+	a.shutdown()
+	if fn.running || fn.stops != 1 {
+		t.Errorf("running = %v, stops = %d, want off once", fn.running, fn.stops)
+	}
+}
+
+func TestSelectBoardStopsTheMonitor(t *testing.T) {
+	fn := &fakeHall{fakeDriver: &fakeDriver{idv: fun60ID, namev: "FUN60 Pro"}}
+	a := hallApp(t, fn)
+	if err := a.StartMonitor(fun60ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SelectBoard(sk61ID); err != nil {
+		t.Fatal(err)
+	}
+	if fn.running || fn.stops != 1 {
+		t.Errorf("running = %v, stops = %d, want off once", fn.running, fn.stops)
+	}
+}
+
+func TestExportImportRoundTrip(t *testing.T) {
+	c := profile.Default()
+	c.Profiles[2].Keys[15] = "macro:" + c.Macros[0].ID
+	raw, err := buildExport(&c, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := profile.Default()
+	base.Macros = nil // nothing to collide with
+	got, err := mergeImport(base, 2, raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := got.Profile(2)
+	if p == nil {
+		t.Fatal("profile 2 missing after import")
+	}
+	if !reflect.DeepEqual(*p, c.Profiles[2]) {
+		t.Errorf("imported profile = %+v, want %+v", *p, c.Profiles[2])
+	}
+	if len(got.Macros) != 1 || got.Macros[0].ID != "copiar" {
+		t.Errorf("macros = %+v, want the copiar macro", got.Macros)
+	}
+}
+
+func TestImportRenamesCollidingMacros(t *testing.T) {
+	c := profile.Default()
+	c.Profiles[2].Keys[15] = "macro:copiar"
+	raw, err := buildExport(&c, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := mergeImport(profile.Default(), 2, raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Macros) != 2 {
+		t.Fatalf("macros = %+v, want the old one and a new copy", got.Macros)
+	}
+	p := got.Profile(2)
+	if got := p.Keys[15]; got != "macro:copiar-2" {
+		t.Errorf("key 15 = %q, want the renamed macro", got)
+	}
+	if got.Profile(2) == nil {
+		t.Error("profile 2 lost")
+	}
+}
+
+func TestImportRejectsInvalidJSON(t *testing.T) {
+	base := profile.Default()
+	if _, err := mergeImport(base, 2, []byte("{nope"), nil); err == nil {
+		t.Error("damaged JSON accepted")
+	}
+	if _, err := mergeImport(base, 2, []byte(`{}`), nil); err == nil {
+		t.Error("a file without a profile was accepted")
+	}
+	bad := profile.Default()
+	bad.Profiles[2].Keys[15] = "zzz"
+	raw, err := buildExport(&bad, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mergeImport(base, 2, raw, nil); err == nil {
+		t.Error("an invalid key was accepted")
+	}
+	check := func(*profile.Config) error { return errors.New("o teclado recusou") }
+	if _, err := mergeImport(base, 2, raw, check); err == nil {
+		t.Error("the keyboard check was skipped")
 	}
 }

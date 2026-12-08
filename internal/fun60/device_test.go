@@ -3,6 +3,7 @@ package fun60
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,13 +11,14 @@ import (
 	"sk61/internal/profile"
 )
 
-// readOnlyPort is a real port whose set only accepts GET commands, so a test
-// can prove it never writes to the keyboard.
+// readOnlyPort is a real port whose set only accepts GET commands and
+// SET_PROFILE, so a test can prove it never writes the keyboard settings.
 type readOnlyPort struct{ port }
 
 func (r readOnlyPort) set(cmd []byte) error {
 	switch cmd[0] {
-	case opGetVersion, opGetProfile, opGetLED, opGetMatrix, opGetUserpic, opGetFn:
+	case opGetVersion, opGetProfile, opGetLED, opGetMatrix, opGetUserpic, opGetFn,
+		opGetMagnet, opGetPolling, opGetDebounce, opGetOptions, opGetFeatureList, opSetProfile:
 		return r.port.set(cmd)
 	}
 	return fmt.Errorf("o teste não pode enviar o comando 0x%02X", cmd[0])
@@ -118,5 +120,63 @@ func TestReadKeyboard(t *testing.T) {
 	}
 	if diffs != 0 {
 		t.Errorf("%d posições diferentes: leitura ou tabelas de fábrica não batem", diffs)
+	}
+}
+
+// TestReadOptionsKeyboard checks ReadOptions against the owner's keyboard
+// answers. It only reads, plus SET_PROFILE, so it needs no write gate.
+func TestReadOptionsKeyboard(t *testing.T) {
+	if os.Getenv("FUN60") == "" {
+		t.Skip("set FUN60=1 to read the connected keyboard")
+	}
+	d, err := open()
+	if errors.Is(err, ErrBusy) || errors.Is(err, ErrAbsent) {
+		t.Skip(err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	o, err := readOptions(readOnlyPort{d})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Polling != 8000 || o.Debounce != 0 || !o.AntiMistouch || o.RTStab != 0 || o.WASDSwap {
+		t.Errorf("opções %+v, want polling 8000, debounce 0, antitoque ligado, RT Stab 0, WASD desligado", o)
+	}
+}
+
+// TestReadMagnetKeyboard checks the magnetic read of the active profile
+// against the owner's dump: Esc activates at 0.10 mm with Rapid Trigger, and A
+// is Snap Tap with D. It only reads, plus SET_PROFILE.
+func TestReadMagnetKeyboard(t *testing.T) {
+	if os.Getenv("FUN60") == "" {
+		t.Skip("set FUN60=1 to read the connected keyboard")
+	}
+	d, err := open()
+	if errors.Is(err, ErrBusy) || errors.Is(err, ErrAbsent) {
+		t.Skip(err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	m, err := readMagnet(readOnlyPort{d}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	esc := m.Keys[0]
+	if math.Abs(esc.Press-0.10) > 0.005 {
+		t.Errorf("Esc em %v mm, want 0,10 mm", esc.Press)
+	}
+	if !esc.RT {
+		t.Error("Esc sem Rapid Trigger")
+	}
+	a := m.Keys[29]
+	if a.Mode != 7 {
+		t.Errorf("A no modo %d, want 7 (Snap Tap)", a.Mode)
+	}
+	if a.Partner != 31 {
+		t.Errorf("A em par com %d, want 31 (D)", a.Partner)
 	}
 }

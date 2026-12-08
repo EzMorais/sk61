@@ -192,5 +192,29 @@ dialog div { display: flex; justify-content: flex-end; gap: 8px; }
   #panel { border-top: 0; border-left: 1px solid var(--line); }
 }
 
+/* Magnético: badges on the keys, the live test and the effect grid */
+.badge { position: absolute; right: max(2px, calc(4 * var(--u))); bottom: max(2px, calc(4 * var(--u))); z-index: 2; padding: 0 max(2px, calc(3 * var(--u))); border-radius: max(2px, calc(3 * var(--u)));
+  background: rgb(0 0 0 / .58); color: #fff; pointer-events: none; font-family: Bahnschrift, "Segoe UI", sans-serif; font-weight: 600; font-size: max(6px, calc(9 * var(--u))); line-height: 1.6; }
+.badge[hidden] { display: none; }
+.board.white .badge { background: rgb(30 30 34 / .7); }
+.key.rt .face { outline: max(1px, calc(1.5 * var(--u))) solid var(--accent); outline-offset: calc(-3 * var(--u)); box-shadow: inset 0 calc(1 * var(--u)) 0 #ffffff1f, 0 0 calc(6 * var(--u)) color-mix(in srgb, var(--accent) 60%, transparent); }
+#keys.testing .key .cap { transform: translateY(calc(var(--sink, 0) * 9 * var(--u))) scale(calc(1 - .03 * var(--sink, 0))); transition: transform .05s linear; }
+#keys.testing .key.hot .face { box-shadow: inset 0 calc(1 * var(--u)) 0 #ffffff1f, 0 0 calc(10 * var(--u)) color-mix(in srgb, var(--accent) 70%, transparent); }
+
+.mmrow { gap: 6px; }
+.mm { display: flex; align-items: center; gap: 5px; flex: none; }
+.mm input[type=range] { width: 96px; }
+.mm input[type=number] { width: 76px; min-width: 76px; flex: none; padding: 5px 6px; }
+.mm small { margin: 0; }
+@media (max-width: 480px) { .mmrow { flex-wrap: wrap; } .mmrow > span:first-child { flex: 1 0 100%; } .mm { margin-left: auto; } }
+
+.effects { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; max-height: 188px; overflow: auto; padding-right: 2px; scrollbar-width: thin; }
+.effects button { padding: 5px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--page); text-align: left; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.effects button:hover { background: var(--control); }
+.effects [aria-pressed=true] { background: var(--primary); border-color: var(--primary); color: #fff; }
+
+dialog h2 { margin: 0 0 12px; }
+dialog .warn { padding: 8px 10px; border-radius: 6px; background: color-mix(in srgb, #f59e0b 16%, transparent); border: 1px solid color-mix(in srgb, #f59e0b 45%, transparent); }
+
 /* Animations follow the app's own switch, not the Windows setting */
 .still *, .still *::before, .still *::after { animation: none !important; transition: none !important; }

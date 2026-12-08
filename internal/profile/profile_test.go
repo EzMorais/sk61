@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -64,6 +65,43 @@ func TestCheckRejects(t *testing.T) {
 		if c.Check() == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestCheckRejectsNativeSnapTapInValorant(t *testing.T) {
+	c := Default()
+	c.Profiles[1].Magnet = &Magnet{Keys: map[int]KeyMagnet{29: {Mode: 7, Partner: 31}}}
+	err := c.Check()
+	if err == nil {
+		t.Fatal("Valorant profile accepted native Snap Tap")
+	}
+	if err.Error() != "Snap Tap no teclado não é permitido em perfis do Valorant" {
+		t.Errorf("error %q", err)
+	}
+
+	c.Profiles[1].Magnet = nil
+	c.Profiles[2].Magnet = &Magnet{Keys: map[int]KeyMagnet{29: {Mode: 7, Partner: 31}}}
+	if err := c.Check(); err != nil {
+		t.Errorf("a profile outside Valorant refused Snap Tap: %v", err)
+	}
+}
+
+func TestMagnetIsOmittedWhenNil(t *testing.T) {
+	c := Default()
+	raw, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "magnet") {
+		t.Error("a profile without a magnet wrote one to the JSON")
+	}
+	c.Profiles[2].Magnet = &Magnet{Keys: map[int]KeyMagnet{29: {Press: 0.5, Partner: -1}}}
+	raw, err = json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "magnet") {
+		t.Error("a profile with a magnet did not store it")
 	}
 }
 

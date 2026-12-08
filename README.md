@@ -12,13 +12,18 @@ Programa para Windows que configura o teclado **SK61 RGB**: teclas, luz, macros 
 ## O que ele faz
 
 - **Teclas:** muda a função de cada tecla, inclusive com Fn: atalhos, mouse, mídia ou desativada.
-- **Iluminação:** cor por tecla, respiração, ciclo e onda.
+- **Iluminação:** cor por tecla, respiração, ciclo e onda. No FUN60, os efeitos nativos (constante, neon, onda, ripple, gotas, cobra, laser, arco-íris, chuva, meteoro e outros), com cor, arco-íris, direção, velocidade e brilho.
+- **Magnético (FUN60):** acionamento, soltura, Rapid Trigger com sensibilidade ao descer e ao subir, zonas mortas de cima e de baixo, por tecla ou em todas, mais Snap Tap nativo em pares. O perfil do Valorant fica sem Snap Tap nativo, como manda o jogo.
+- **Teste ao vivo (FUN60):** as teclas do desenho 3D afundam conforme a profundidade real, em milímetros.
+- **Ajustes do FUN60:** polling, debounce, RT Stab, antitoque acidental, troca de WASD com as setas e um assistente de calibração em dois passos.
 - **Macros:** até 63 ações, gravadas no próprio teclado.
-- **Perfis:** até 4, que funcionam com o programa fechado. Com ele aberto, o perfil troca sozinho quando o jogo abre.
+- **Perfis:** até 4, que funcionam com o programa fechado. Com ele aberto, o perfil troca sozinho quando o jogo abre. Cada perfil pode ser exportado e importado em um arquivo JSON, nos dois teclados.
 - **Automações:** Snap Tap, counter-strafe, função ao segurar e tecla que trava. Precisam do programa aberto.
 - **Ícone perto do relógio:** mostra o perfil ativo e troca entre os perfis gravados no teclado sem abrir a janela.
 
 ![Tela de iluminação, com o efeito de onda](docs/luz.png)
+
+![Tela Magnético do FUN60 Pro, com acionamento, Rapid Trigger, zonas mortas e Snap Tap nativo](docs/magnetico.png)
 
 ## Teclados compatíveis
 
